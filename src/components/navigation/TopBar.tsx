@@ -33,7 +33,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
     currentUser,
     logout,
     isAdmin,
-    simulateDailyReset,
+    triggerDailyReset,
   } = useFleet();
 
   const [militaryTime, setMilitaryTime] = useState<string>(() => getCurrentMilitaryTime());
@@ -99,15 +99,17 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
           {/* PWA Home Screen Install Prompt */}
           <PWAInstallButton compact />
 
-          {/* Daily Reset Button - Frosted Glass Pill */}
-          <button
-            onClick={simulateDailyReset}
-            title="Simulate daily midnight reset"
-            className="hidden md:flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-white/90 hover:text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-full transition-all duration-200 shadow-2xs backdrop-blur-md cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
-            <span className="font-medium">Reset</span>
-          </button>
+          {/* Admin-only Daily Reset Button */}
+          {isAdmin && (
+            <button
+              onClick={triggerDailyReset}
+              title="Admin: Daily Reset"
+              className="hidden md:flex items-center gap-1.5 px-3.5 py-1.5 text-xs text-white/90 hover:text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-full transition-colors duration-200 shadow-2xs cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
+              <span className="font-medium">Daily Reset</span>
+            </button>
+          )}
 
           {/* User Account / Login State */}
           {currentUser ? (
@@ -209,16 +211,20 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
           )}
           <PWAInstallButton className="w-full justify-center py-2.5 mt-1" />
           <div className="pt-2.5 mt-2 border-t border-white/15 flex items-center justify-between text-xs px-2">
-            <button
-              onClick={() => {
-                simulateDailyReset();
-                setMobileMenuOpen(false);
-              }}
-              className="text-white/80 hover:text-blue-300 flex items-center gap-1.5 py-1 font-medium cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
-              <span>Simulate Daily Reset</span>
-            </button>
+            {isAdmin ? (
+              <button
+                onClick={() => {
+                  triggerDailyReset();
+                  setMobileMenuOpen(false);
+                }}
+                className="text-white/80 hover:text-blue-300 flex items-center gap-1.5 py-1 font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
+                <span>Daily Reset (Admin)</span>
+              </button>
+            ) : (
+              <span className="text-white/55 text-[11px] font-medium">Auto Midnight Reset Active</span>
+            )}
             <span className="font-mono text-blue-300 font-bold bg-white/10 px-2 py-0.5 rounded-full border border-white/15">{militaryTime}</span>
           </div>
         </div>

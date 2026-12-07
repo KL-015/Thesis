@@ -165,7 +165,7 @@ interface FleetContextType {
 
   // Daily Reset & Notifications Engine
   lastResetDate: string;
-  simulateDailyReset: () => void;
+  triggerDailyReset: () => void;
   resetNotification: string | null;
   showSyncNotification: (msg: string) => void;
   clearResetNotification: () => void;
@@ -437,13 +437,25 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     saveToStorage('strength_as_of', strengthAsOf);
   }, [strengthAsOf]);
 
-  // Automated date rollover marker (do not overwrite Supabase-synced state)
+  // Automated midnight date rollover (runs on mount, visibility/focus, and 60s check)
   useEffect(() => {
-    const today = toISODateString(new Date());
-    if (lastResetDate !== today) {
-      setLastResetDate(today);
-      resetMusterRoll();
-    }
+    const checkDateRollover = () => {
+      const today = toISODateString(new Date());
+      setLastResetDate((prev) => {
+        if (prev === today) return prev;
+        resetMusterRoll();
+        return today;
+      });
+    };
+    checkDateRollover();
+    const timer = window.setInterval(checkDateRollover, 60000);
+    window.addEventListener('focus', checkDateRollover);
+    document.addEventListener('visibilitychange', checkDateRollover);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkDateRollover);
+      document.removeEventListener('visibilitychange', checkDateRollover);
+    };
   }, []);
 
   // Fetch authoritative data from server proxy API & poll every 5 seconds when visible
@@ -693,24 +705,37 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
-    const fetchAllData = () => {
-      if (!isMounted) return;
+    let isSyncing = false;
+    const fetchAllData = async () => {
+      if (!isMounted || isSyncing) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      isSyncing = true;
       const startEpoch = mutationEpochRef.current;
-      fetchSupabaseMemos(startEpoch);
-      fetchSupabaseOfficers(startEpoch);
-      fetchSupabaseEvents(startEpoch);
-      fetchSupabaseAnnouncements(startEpoch);
-      fetchSupabaseDuties(startEpoch);
-      fetchSupabaseDailyActivities(startEpoch);
-      fetchSupabaseStandingOrders(startEpoch);
-      fetchSupabaseBoardMeta(startEpoch);
+      try {
+        await Promise.all([
+          fetchSupabaseMemos(startEpoch),
+          fetchSupabaseOfficers(startEpoch),
+          fetchSupabaseEvents(startEpoch),
+          fetchSupabaseAnnouncements(startEpoch),
+          fetchSupabaseDuties(startEpoch),
+          fetchSupabaseDailyActivities(startEpoch),
+          fetchSupabaseStandingOrders(startEpoch),
+          fetchSupabaseBoardMeta(startEpoch),
+        ]);
+      } finally {
+        isSyncing = false;
+      }
     };
 
     fetchAllData();
 
-    // Live sync polling interval (every 5 seconds when visible) for cross-device & cross-account sync
-    const intervalId = setInterval(fetchAllData, 5000);
+    // Lighter polling cadence on mobile touch devices to avoid frame/scroll jank
+    const isCoarseMobile =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 768);
+    const pollMs = isCoarseMobile ? 12000 : 5000;
+
+    const intervalId = setInterval(fetchAllData, pollMs);
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         fetchAllData();
@@ -1936,12 +1961,13 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Daily Reset Simulator (resets date & local muster roll without wiping Supabase board data)
-  const simulateDailyReset = () => {
+  // Admin-only Manual Daily Reset (automatic rollover also runs at midnight)
+  const triggerDailyReset = () => {
+    if (!isAdmin) return;
     const today = toISODateString(new Date());
     setLastResetDate(today);
     resetMusterRoll();
-    showSyncNotification(`✓ Daily Cycle Refreshed for ${today}.`);
+    showSyncNotification(`✓ Daily Cycle Reset by Admin for ${today}.`);
   };
 
   const clearResetNotification = () => setResetNotification(null);
@@ -2015,7 +2041,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         strengthAsOf,
         updateStrengthRows,
         lastResetDate,
-        simulateDailyReset,
+        triggerDailyReset,
         resetNotification,
         showSyncNotification,
         clearResetNotification,

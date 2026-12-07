@@ -88,7 +88,8 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
     addDailyActivity,
     updateDailyActivity,
     deleteDailyActivity,
-    simulateDailyReset,
+    triggerDailyReset,
+    isAdmin,
     events,
     canEditDailyActivities: isFleetOfficerOrAdmin,
     canEditDuties,
@@ -418,15 +419,17 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
         </div>
 
         <div className="flex items-center gap-2.5 self-end sm:self-auto">
-          {/* Quick Simulate Daily Reset Button */}
-          <button
-            onClick={simulateDailyReset}
-            title="Simulate daily midnight reset"
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl transition-all border border-white/20 cursor-pointer backdrop-blur-md"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
-            <span className="hidden sm:inline">Reset Day</span>
-          </button>
+          {/* Admin-only Daily Reset Button */}
+          {isAdmin && (
+            <button
+              onClick={triggerDailyReset}
+              title="Admin: Daily Reset"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl transition-colors border border-white/20 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-blue-300" />
+              <span className="hidden sm:inline">Daily Reset</span>
+            </button>
+          )}
 
           {/* Date Badge */}
           <div className="bg-blue-600 text-white font-bold px-3.5 py-1.5 rounded-xl text-sm sm:text-base font-sans tracking-wide shrink-0 shadow-[0_4px_14px_rgba(37,99,235,0.4)] border border-blue-400/30">

@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import { createServer as createViteServer } from 'vite';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
@@ -628,10 +629,17 @@ app.use('/api/*', (req, res) => {
 async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
   const PORT = process.env.PORT || 3000;
+  const httpServer = http.createServer(app);
 
   if (!isProduction) {
     const vite = await createViteServer({
-      server: { middlewareMode: true, host: '0.0.0.0', port: Number(PORT) },
+      server: {
+        middlewareMode: true,
+        host: '0.0.0.0',
+        port: Number(PORT),
+        hmr: false,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -642,7 +650,7 @@ async function startServer() {
     });
   }
 
-  app.listen(Number(PORT), '0.0.0.0', () => {
+  httpServer.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`Server listening on port ${PORT}`);
   });
 }

@@ -71,8 +71,8 @@ const NIMBUS_CSS = `
 .nv-ico{position:relative;display:inline-flex;align-items:center;justify-content:center;flex:none}
 .nimbus-nav[data-compact="true"]:not([data-orientation="vertical"]) .nimbus-item{padding:0 13px}
 .nimbus-nav[data-compact="true"] .nimbus-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-@media (max-width:768px){
-  .nimbus-glass{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;background:rgba(15,23,42,.72)}
+@media (max-width:1023px), (hover:none) and (pointer:coarse){
+  .nimbus-glass{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;background:rgba(15,23,42,.76);box-shadow:0 6px 18px rgba(0,0,0,.28)}
 }
 @media (prefers-reduced-motion:reduce){.nv-ico svg{transition:none}}
 `
@@ -479,12 +479,13 @@ export function LiquidNavbar({
   }, [current, loop])
 
   React.useEffect(() => {
-    setRefract(supportsRefraction())
     const s = st.current
     s.reduce = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    s.coarse = !!window.matchMedia?.("(pointer: coarse)").matches
+    s.coarse = !!window.matchMedia?.("(pointer: coarse)").matches || window.innerWidth <= 900
+    setRefract(!s.coarse && supportsRefraction())
     const cv = canvasRef.current
-    s.glc = cv ? initGL(cv) : null
+    // Skip heavy fragment-shader WebGL loop on phones/coarse touch devices; use lightweight CSS pill drop
+    s.glc = !s.coarse && cv ? initGL(cv) : null
     if (!s.glc) setGl("off")
     const lost = (e: Event) => {
       e.preventDefault()

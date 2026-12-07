@@ -27,9 +27,8 @@ const AppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen text-white flex flex-col font-sans selection:bg-blue-500/30 selection:text-white relative">
-      {/* Fixed GPU-accelerated background image & subtle contrast overlay */}
+      {/* Single GPU-accelerated background layer with baked-in contrast tint */}
       <div className="app-bg-layer fixed inset-0 pointer-events-none -z-20" />
-      <div className="fixed inset-0 bg-slate-950/45 pointer-events-none -z-10" />
 
       {/* Top Header Bar */}
       <TopBar
