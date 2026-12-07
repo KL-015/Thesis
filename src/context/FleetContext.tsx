@@ -23,6 +23,7 @@ import {
 } from '../data/mockData';
 import {
   evaluateEventConflicts,
+  formatMilitaryRange,
   toISODateString,
   getCurrentMilitaryTime,
   militaryTimeToMinutes,
@@ -1088,6 +1089,13 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const conflictResult = checkConflicts(event);
+    if (conflictResult.hasCalendarConflict) {
+      const firstConflict = conflictResult.calendarConflicts[0];
+      showSyncNotification(
+        `✗ Cannot schedule: There is already a schedule on that time (${firstConflict.name} · ${formatMilitaryRange(firstConflict.startTime, firstConflict.endTime)}).`
+      );
+      return { success: false, conflictResult };
+    }
 
     const newId = `evt-${Date.now()}`;
     const newEvent: FleetEvent = {
@@ -1137,6 +1145,18 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateFleetEvent = async (id: string, partial: Partial<FleetEvent>) => {
     if (!hasSchedulingPermission) return;
+    const target = events.find((e) => e.id === id);
+    if (!target) return;
+    const candidate = { ...target, ...partial };
+    const conflictCheck = evaluateEventConflicts(candidate, events, dailyActivities);
+    if (conflictCheck.hasCalendarConflict) {
+      const firstConflict = conflictCheck.calendarConflicts[0];
+      showSyncNotification(
+        `✗ Cannot update: There is already a schedule on that time (${firstConflict.name} · ${formatMilitaryRange(firstConflict.startTime, firstConflict.endTime)}).`
+      );
+      return;
+    }
+
     mutationEpochRef.current += 1;
     const previousEvents = events;
     setEvents((prev) =>

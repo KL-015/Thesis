@@ -235,8 +235,8 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
       endTime,
     });
 
-    // 1. Direct Calendar-to-Calendar conflict triggers ALARM
-    if (conflictResult.hasCalendarConflict && !forceBypassAlarm) {
+    // 1. Direct Calendar-to-Calendar conflict blocks double-booking ("already a schedule on that time")
+    if (conflictResult.hasCalendarConflict) {
       setDetectedCalendarConflicts(conflictResult.calendarConflicts);
       setDetectedDailyConflicts(conflictResult.dailyConflicts);
       setCalendarAlarmActive(true);
@@ -674,8 +674,18 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
             {liveConflictResult && (
               <div className="space-y-2 mb-4 text-xs">
                 {liveConflictResult.hasCalendarConflict && (
-                  <div className="p-3 bg-red-500/20 border border-red-400/40 rounded-2xl text-red-200">
-                    <span className="font-bold">Direct Calendar Conflict:</span> Overlaps with an existing fleet event.
+                  <div className="p-3 bg-red-500/20 border border-red-400/50 rounded-2xl text-red-100 space-y-1.5">
+                    <div className="font-bold text-red-200 flex items-center gap-1.5">
+                      <AlertOctagon className="w-4 h-4 text-red-300 shrink-0" />
+                      <span>There is already a schedule on that time.</span>
+                    </div>
+                    <div className="space-y-1 pl-5 text-[11px] font-mono text-red-100/90">
+                      {liveConflictResult.calendarConflicts.map((c) => (
+                        <div key={c.id}>
+                          • {c.name} ({formatMilitaryRange(c.startTime, c.endTime)} · {c.location})
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {liveConflictResult.hasDailyConflict && !liveConflictResult.hasCalendarConflict && (
@@ -767,9 +777,10 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-full shadow-[0_4px_16px_rgba(37,99,235,0.45)] border border-blue-400/40 transition-all cursor-pointer"
+                  disabled={!!liveConflictResult?.hasCalendarConflict}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-red-500/35 disabled:border-red-400/40 disabled:text-red-200 disabled:cursor-not-allowed text-white font-semibold rounded-full shadow-[0_4px_16px_rgba(37,99,235,0.45)] border border-blue-400/40 transition-all cursor-pointer"
                 >
-                  Save Event
+                  {liveConflictResult?.hasCalendarConflict ? 'Time Already Scheduled' : 'Save Event'}
                 </button>
               </div>
             </form>
@@ -777,7 +788,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
         </div>
       )}
 
-      {/* CALENDAR-TO-CALENDAR CONFLICT ALARM DIALOG */}
+      {/* CALENDAR-TO-CALENDAR CONFLICT DIALOG */}
       {calendarAlarmActive && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-200">
           <div className="w-full max-w-md bg-slate-900/90 backdrop-blur-3xl border border-red-500/40 rounded-3xl p-6 text-white space-y-4 shadow-[0_25px_60px_rgba(0,0,0,0.6)]">
@@ -787,13 +798,13 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">
-                  Calendar Conflict Alarm
+                  Schedule Conflict
                 </h3>
-                <p className="text-xs text-red-300 font-medium">Overlapping Fleet Schedule Detected</p>
+                <p className="text-xs text-red-300 font-medium">There is already a schedule on that time</p>
               </div>
             </div>
             <p className="text-xs text-white/80">
-              This event conflicts with another Fleet Calendar event at the same time:
+              You cannot save this event because there is already a schedule on that time:
             </p>
             <div className="space-y-2">
               {detectedCalendarConflicts.map((c) => (
@@ -809,16 +820,9 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
               <button
                 type="button"
                 onClick={() => setCalendarAlarmActive(false)}
-                className="px-4 py-2 text-xs text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full font-medium transition-colors cursor-pointer"
+                className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-full shadow-[0_4px_16px_rgba(37,99,235,0.45)] border border-blue-400/40 transition-colors cursor-pointer"
               >
                 Adjust Schedule
-              </button>
-              <button
-                type="button"
-                onClick={() => handleScheduleSubmit(undefined, true)}
-                className="px-5 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-full shadow-[0_4px_16px_rgba(239,68,68,0.45)] border border-red-400/40 transition-all cursor-pointer"
-              >
-                Override &amp; Save
               </button>
             </div>
           </div>
