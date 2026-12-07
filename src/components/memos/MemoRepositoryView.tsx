@@ -3,6 +3,11 @@ import { useFleet } from '../../context/FleetContext';
 import { MemoGroup, Memorandum } from '../../types';
 import { toISODateString } from '../../utils/timeConflict';
 import {
+  compressMemoFileIfNeeded,
+  formatFileSize,
+  MEMO_MAX_UNCOMPRESSED_BYTES,
+} from '../../utils/fileCompression';
+import {
   FileText,
   Upload,
   Search,
@@ -163,10 +168,39 @@ export const MemoRepositoryView: React.FC<{ onOpenLogin: () => void }> = ({ onOp
     if (!uploadTitle.trim() || !uploadMemoNumber.trim() || !uploadGroupId) return;
 
     setIsUploading(true);
+
+    let fileToUpload: File | undefined = selectedFile || undefined;
+    let wasCompressed = false;
+    let originalSize = selectedFile?.size ?? 0;
+    let finalSize = selectedFile?.size ?? 0;
+
+    if (selectedFile && selectedFile.size > MEMO_MAX_UNCOMPRESSED_BYTES) {
+      try {
+        setUploadStatus(`File exceeds 5 MB (${formatFileSize(selectedFile.size)}). Compressing to ≤ 1 MB...`);
+        const compressedResult = await compressMemoFileIfNeeded(selectedFile, (status) =>
+          setUploadStatus(status)
+        );
+        fileToUpload = compressedResult.file;
+        wasCompressed = compressedResult.compressed;
+        originalSize = compressedResult.originalSize;
+        finalSize = compressedResult.finalSize;
+      } catch (err: any) {
+        setIsUploading(false);
+        setUploadStatus(null);
+        setIsUploadOpen(false);
+        setUploadFeedback({
+          type: 'error',
+          message: 'Failed to compress file under 1 MB!',
+          submessage: err?.message || 'Unable to compress this file cleanly. Please upload a PDF or DOCX.',
+        });
+        return;
+      }
+    }
+
     setUploadStatus('Uploading to Supabase Storage & Database...');
 
-    const calculatedSize = selectedFile
-      ? `${(selectedFile.size / (1024 * 1024)).toFixed(1)} MB`
+    const calculatedSize = fileToUpload
+      ? formatFileSize(fileToUpload.size)
       : '1.2 MB';
 
     const res = await uploadMemorandum(
@@ -182,7 +216,7 @@ export const MemoRepositoryView: React.FC<{ onOpenLogin: () => void }> = ({ onOp
         fileSize: calculatedSize,
         isPublicToCadets: true,
       },
-      selectedFile || undefined
+      fileToUpload
     );
 
     setIsUploading(false);
@@ -206,8 +240,10 @@ export const MemoRepositoryView: React.FC<{ onOpenLogin: () => void }> = ({ onOp
       setUploadFeedback({
         type: 'success',
         message: 'Memo successfully published & synchronized to Supabase Cloud!',
-        submessage: selectedFile
-          ? 'File binary is hosted on Supabase Storage and metadata is recorded in the memos table.'
+        submessage: fileToUpload
+          ? wasCompressed
+            ? `Compressed from ${formatFileSize(originalSize)} to ${formatFileSize(finalSize)} (≤ 1 MB) and hosted on Supabase Storage.`
+            : 'File binary is hosted on Supabase Storage and metadata is recorded in the memos table.'
           : 'Metadata record is saved in the Supabase memos table.',
       });
     }
@@ -785,9 +821,17 @@ export const MemoRepositoryView: React.FC<{ onOpenLogin: () => void }> = ({ onOp
                   className="block w-full text-xs text-white/70 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-blue-600 file:text-white file:font-semibold cursor-pointer"
                 />
                 {uploadFileName && (
-                  <span className="text-[11px] text-emerald-300 mt-1 block font-medium">
-                    Selected: {uploadFileName} ({uploadFormat})
-                  </span>
+                  <div className="mt-1.5 space-y-0.5">
+                    <span className="text-[11px] text-emerald-300 block font-medium">
+                      Selected: {uploadFileName} ({uploadFormat}
+                      {selectedFile ? ` • ${formatFileSize(selectedFile.size)}` : ''})
+                    </span>
+                    {selectedFile && selectedFile.size > MEMO_MAX_UNCOMPRESSED_BYTES && (
+                      <span className="text-[11px] text-amber-300 block font-medium">
+                        Exceeds 5 MB — will be automatically compressed to ≤ 1 MB on upload
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 

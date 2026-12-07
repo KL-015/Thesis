@@ -50,6 +50,7 @@ export interface DailyActivity {
   location: string;
   description: string;
   isMandatory: boolean;
+  isHighlighted?: boolean;
   category: 'ROUTINE' | 'ACADEMIC' | 'CEREMONIAL' | 'TRAINING';
 }
 

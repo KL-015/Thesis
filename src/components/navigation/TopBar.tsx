@@ -17,6 +17,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { getCurrentMilitaryTime } from '../../utils/timeConflict';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface TopBarProps {
   onOpenLogin: () => void;
@@ -94,6 +95,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
             <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
             <span className="font-semibold">{militaryTime}</span>
           </div>
+
+          {/* PWA Home Screen Install Prompt */}
+          <PWAInstallButton compact />
 
           {/* Daily Reset Button - Frosted Glass Pill */}
           <button
@@ -203,6 +207,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
               <span>+ Add User (Title &amp; Email)</span>
             </button>
           )}
+          <PWAInstallButton className="w-full justify-center py-2.5 mt-1" />
           <div className="pt-2.5 mt-2 border-t border-white/15 flex items-center justify-between text-xs px-2">
             <button
               onClick={() => {

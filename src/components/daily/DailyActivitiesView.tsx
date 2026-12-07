@@ -131,6 +131,7 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
   const [startTimeInput, setStartTimeInput] = useState('');
   const [endTimeInput, setEndTimeInput] = useState('');
   const [locationInput, setLocationInput] = useState('');
+  const [isHighlightedInput, setIsHighlightedInput] = useState(false);
 
   const currentDuty: DutyRosterItem = selectActiveDuty(dutyRoster);
 
@@ -183,20 +184,20 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
   const [secondaryValueInput, setSecondaryValueInput] = useState('');
 
   const openUniformModal = () => {
-    setPrimaryLabelInput(uniformData.primaryLabel);
-    setPrimaryValueInput(uniformData.primaryValue);
-    setSecondaryLabelInput(uniformData.secondaryLabel);
-    setSecondaryValueInput(uniformData.secondaryValue);
+    setPrimaryLabelInput((uniformData.primaryLabel || 'UNIFORM OF THE DAY').toUpperCase());
+    setPrimaryValueInput((uniformData.primaryValue || '').toUpperCase());
+    setSecondaryLabelInput((uniformData.secondaryLabel || 'ENRICHMENT UNIFORM OF THE DAY').toUpperCase());
+    setSecondaryValueInput((uniformData.secondaryValue || '').toUpperCase());
     setIsUniformModalOpen(true);
   };
 
   const handleSaveUniform = async (e: React.FormEvent) => {
     e.preventDefault();
     const updated: UniformRequirementsData = {
-      primaryLabel: primaryLabelInput.trim() || 'UNIFORM OF THE DAY',
-      primaryValue: primaryValueInput.trim() || 'NAVY BLUE SHIRT W/ JEANS',
-      secondaryLabel: secondaryLabelInput.trim() || 'ENRICHMENT UNIFORM OF THE DAY',
-      secondaryValue: secondaryValueInput.trim() || 'ANY ATHLETIC ATTIRE',
+      primaryLabel: (primaryLabelInput.trim() || 'UNIFORM OF THE DAY').toUpperCase(),
+      primaryValue: (primaryValueInput.trim() || 'NAVY BLUE SHIRT W/ JEANS').toUpperCase(),
+      secondaryLabel: (secondaryLabelInput.trim() || 'ENRICHMENT UNIFORM OF THE DAY').toUpperCase(),
+      secondaryValue: (secondaryValueInput.trim() || 'ANY ATHLETIC ATTIRE').toUpperCase(),
     };
     await updateUniformData(updated);
     setIsUniformModalOpen(false);
@@ -361,6 +362,7 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
     setStartTimeInput('0800H');
     setEndTimeInput('0900H');
     setLocationInput('Parade Ground');
+    setIsHighlightedInput(false);
     setIsModalOpen(true);
   };
 
@@ -370,6 +372,9 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
     setStartTimeInput(act.startTime);
     setEndTimeInput(act.endTime);
     setLocationInput(act.location || '');
+    setIsHighlightedInput(
+      act.isHighlighted !== undefined ? act.isHighlighted : isMealOrMuster(act.name)
+    );
     setIsModalOpen(true);
   };
 
@@ -384,6 +389,7 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
         endTime: endTimeInput.trim() || startTimeInput.trim(),
         location: locationInput.trim() || 'Academy Grounds',
         description: nameInput.trim(),
+        isHighlighted: isHighlightedInput,
       });
     } else {
       await addDailyActivity({
@@ -394,6 +400,7 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
         location: locationInput.trim() || 'Academy Grounds',
         description: nameInput.trim(),
         isMandatory: true,
+        isHighlighted: isHighlightedInput,
         category: 'ROUTINE',
       });
     }
@@ -487,7 +494,10 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
                       return Math.max(actStart, evStart) < Math.min(actEnd, evEnd);
                     });
 
-                    const isHighlighted = isMealOrMuster(act.name);
+                    const isHighlighted =
+                      act.isHighlighted !== undefined
+                        ? act.isHighlighted
+                        : isMealOrMuster(act.name);
                     const isActiveNow = activeActivity?.id === act.id;
 
                     return (
@@ -672,40 +682,40 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
           </div>
 
           {/* Uniform Requirements — Editable for Officers */}
-          <div className="bg-white/12 backdrop-blur-2xl border border-white/25 rounded-3xl p-5 shadow-[0_12px_35px_rgba(0,0,0,0.2)] text-white">
+          <div className="bg-white/12 backdrop-blur-2xl border border-white/25 rounded-3xl p-5 shadow-[0_12px_35px_rgba(0,0,0,0.2)] text-white uppercase">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-white/15">
-              <h3 className="text-[1rem] font-bold text-white">
-                Uniform Requirements
+              <h3 className="text-[1rem] font-bold text-white uppercase tracking-wide">
+                UNIFORM REQUIREMENTS
               </h3>
               {isFleetOfficerOrAdmin && (
                 <button
                   onClick={openUniformModal}
-                  className="p-1.5 text-white/70 hover:text-white rounded-lg hover:bg-white/15 flex items-center gap-1 text-xs font-semibold cursor-pointer transition-colors"
-                  title="Edit Uniform Requirements"
+                  className="p-1.5 text-white/70 hover:text-white rounded-lg hover:bg-white/15 flex items-center gap-1 text-xs font-semibold cursor-pointer transition-colors uppercase"
+                  title="EDIT UNIFORM REQUIREMENTS"
                 >
                   <Edit2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Edit</span>
+                  <span className="hidden sm:inline">EDIT</span>
                 </button>
               )}
             </div>
             <div
               onClick={isFleetOfficerOrAdmin ? openUniformModal : undefined}
-              className={`space-y-3 ${isFleetOfficerOrAdmin ? 'cursor-pointer' : ''}`}
+              className={`space-y-3 uppercase ${isFleetOfficerOrAdmin ? 'cursor-pointer' : ''}`}
             >
               <div className="bg-blue-600/25 border-l-4 border-blue-400 p-3 rounded-r-2xl hover:bg-blue-600/35 transition-colors backdrop-blur-md">
                 <label className="block text-[0.7rem] text-blue-200 font-bold uppercase tracking-wider mb-1">
-                  {uniformData.primaryLabel}
+                  {uniformData.primaryLabel.toUpperCase()}
                 </label>
-                <div className="text-[0.95rem] font-bold text-white">
-                  {uniformData.primaryValue}
+                <div className="text-[0.95rem] font-bold text-white uppercase">
+                  {uniformData.primaryValue.toUpperCase()}
                 </div>
               </div>
               <div className="bg-emerald-600/25 border-l-4 border-emerald-400 p-3 rounded-r-2xl hover:bg-emerald-600/35 transition-colors backdrop-blur-md">
                 <label className="block text-[0.7rem] text-emerald-200 font-bold uppercase tracking-wider mb-1">
-                  {uniformData.secondaryLabel}
+                  {uniformData.secondaryLabel.toUpperCase()}
                 </label>
-                <div className="text-[0.95rem] font-bold text-white">
-                  {uniformData.secondaryValue}
+                <div className="text-[0.95rem] font-bold text-white uppercase">
+                  {uniformData.secondaryValue.toUpperCase()}
                 </div>
               </div>
             </div>
@@ -911,6 +921,43 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
                 />
               </div>
 
+              <div className="p-3 bg-white/5 border border-white/15 rounded-2xl flex items-center justify-between gap-3">
+                <div>
+                  <span className="block text-white font-semibold text-xs">
+                    Highlight Row on Schedule
+                  </span>
+                  <span className="block text-[11px] text-white/60">
+                    {isHighlightedInput
+                      ? 'Highlighted in amber banner style'
+                      : 'Not highlighted (standard row)'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsHighlightedInput(true)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer ${
+                      isHighlightedInput
+                        ? 'bg-amber-500/30 text-amber-200 border-amber-400/60 shadow-sm'
+                        : 'bg-white/5 text-white/60 border-white/15 hover:text-white'
+                    }`}
+                  >
+                    Highlighted
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsHighlightedInput(false)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer ${
+                      !isHighlightedInput
+                        ? 'bg-blue-600/50 text-white border-blue-400/60 shadow-sm'
+                        : 'bg-white/5 text-white/60 border-white/15 hover:text-white'
+                    }`}
+                  >
+                    Normal
+                  </button>
+                </div>
+              </div>
+
               <div className="pt-2 flex items-center justify-end gap-2 border-t border-white/15">
                 <button
                   type="button"
@@ -956,32 +1003,32 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
               </div>
             </div>
 
-            <form onSubmit={handleSaveUniform} className="space-y-4 text-xs">
+            <form onSubmit={handleSaveUniform} className="space-y-4 text-xs uppercase">
               {/* Primary Uniform */}
               <div className="p-3 bg-blue-600/20 rounded-2xl border border-blue-400/30 space-y-2">
                 <div>
-                  <label className="block text-blue-200 font-bold mb-1">
-                    Primary Uniform Label
+                  <label className="block text-blue-200 font-bold mb-1 uppercase">
+                    PRIMARY UNIFORM LABEL
                   </label>
                   <input
                     type="text"
                     required
                     value={primaryLabelInput}
-                    onChange={(e) => setPrimaryLabelInput(e.target.value)}
-                    placeholder="e.g. UNIFORM OF THE DAY"
+                    onChange={(e) => setPrimaryLabelInput(e.target.value.toUpperCase())}
+                    placeholder="E.G. UNIFORM OF THE DAY"
                     className="w-full px-2.5 py-1.5 bg-white/10 border border-white/20 rounded-xl text-white font-semibold focus:outline-none focus:border-blue-400 text-xs uppercase"
                   />
                 </div>
                 <div>
-                  <label className="block text-blue-200 font-bold mb-1">
-                    Attire / Attire Details *
+                  <label className="block text-blue-200 font-bold mb-1 uppercase">
+                    ATTIRE DETAILS *
                   </label>
                   <input
                     type="text"
                     required
                     value={primaryValueInput}
-                    onChange={(e) => setPrimaryValueInput(e.target.value)}
-                    placeholder="e.g. NAVY BLUE SHIRT W/ JEANS"
+                    onChange={(e) => setPrimaryValueInput(e.target.value.toUpperCase())}
+                    placeholder="E.G. NAVY BLUE SHIRT W/ JEANS"
                     className="w-full px-2.5 py-1.5 bg-white/10 border border-white/20 rounded-xl text-white font-bold focus:outline-none focus:border-blue-400 text-xs uppercase"
                   />
                 </div>
@@ -990,28 +1037,28 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
               {/* Secondary / Enrichment Uniform */}
               <div className="p-3 bg-emerald-600/20 rounded-2xl border border-emerald-400/30 space-y-2">
                 <div>
-                  <label className="block text-emerald-200 font-bold mb-1">
-                    Secondary Uniform Label
+                  <label className="block text-emerald-200 font-bold mb-1 uppercase">
+                    SECONDARY UNIFORM LABEL
                   </label>
                   <input
                     type="text"
                     required
                     value={secondaryLabelInput}
-                    onChange={(e) => setSecondaryLabelInput(e.target.value)}
-                    placeholder="e.g. ENRICHMENT UNIFORM OF THE DAY"
+                    onChange={(e) => setSecondaryLabelInput(e.target.value.toUpperCase())}
+                    placeholder="E.G. ENRICHMENT UNIFORM OF THE DAY"
                     className="w-full px-2.5 py-1.5 bg-white/10 border border-white/20 rounded-xl text-white font-semibold focus:outline-none focus:border-emerald-400 text-xs uppercase"
                   />
                 </div>
                 <div>
-                  <label className="block text-emerald-200 font-bold mb-1">
-                    Attire / Attire Details *
+                  <label className="block text-emerald-200 font-bold mb-1 uppercase">
+                    ATTIRE DETAILS *
                   </label>
                   <input
                     type="text"
                     required
                     value={secondaryValueInput}
-                    onChange={(e) => setSecondaryValueInput(e.target.value)}
-                    placeholder="e.g. ANY ATHLETIC ATTIRE"
+                    onChange={(e) => setSecondaryValueInput(e.target.value.toUpperCase())}
+                    placeholder="E.G. ANY ATHLETIC ATTIRE"
                     className="w-full px-2.5 py-1.5 bg-white/10 border border-white/20 rounded-xl text-white font-bold focus:outline-none focus:border-emerald-400 text-xs uppercase"
                   />
                 </div>
@@ -1021,15 +1068,15 @@ export const DailyActivitiesView: React.FC<{ onNavigateToCalendar: () => void }>
                 <button
                   type="button"
                   onClick={() => setIsUniformModalOpen(false)}
-                  className="px-4 py-2 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-xl border border-white/15 font-medium cursor-pointer transition-all"
+                  className="px-4 py-2 text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-xl border border-white/15 font-medium cursor-pointer transition-all uppercase"
                 >
-                  Cancel
+                  CANCEL
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer transition-all"
+                  className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer transition-all uppercase"
                 >
-                  Save Uniforms
+                  SAVE UNIFORMS
                 </button>
               </div>
             </form>

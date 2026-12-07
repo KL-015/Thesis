@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useFleet } from '../../context/FleetContext';
 import { FleetEvent } from '../../types';
 import {
@@ -16,6 +16,7 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
 } from 'lucide-react';
 
 export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpenLogin }) => {
@@ -28,10 +29,26 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
     hasSchedulingPermission,
   } = useFleet();
 
-  // Initialize with October 2026 and day 19 selected to match the board reference
-  const [viewYear, setViewYear] = useState(2026);
-  const [viewMonth, setViewMonth] = useState(9); // 0-indexed: 9 = October
-  const [selectedDate, setSelectedDate] = useState<string>('2026-10-19');
+  // Always open on the user's current month and current date
+  const [todayStr, setTodayStr] = useState<string>(() => toISODateString(new Date()));
+  const [viewYear, setViewYear] = useState<number>(() => new Date().getFullYear());
+  const [viewMonth, setViewMonth] = useState<number>(() => new Date().getMonth());
+  const [selectedDate, setSelectedDate] = useState<string>(() => toISODateString(new Date()));
+  const [highlightEventDates, setHighlightEventDates] = useState<boolean>(true);
+
+  // Keep today highlight accurate if date changes while calendar stays open
+  useEffect(() => {
+    const syncToday = () => {
+      const latest = toISODateString(new Date());
+      setTodayStr((prev) => (prev === latest ? prev : latest));
+    };
+    const timer = window.setInterval(syncToday, 60000);
+    window.addEventListener('focus', syncToday);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncToday);
+    };
+  }, []);
 
   // Modal states
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -287,12 +304,25 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
         <div className="lg:col-span-8">
           <div className="bg-white/12 backdrop-blur-2xl rounded-3xl border border-white/25 p-3.5 sm:p-6 shadow-[0_15px_40px_rgba(0,0,0,0.25)]">
             {/* Calendar Controls */}
-            <div className="flex items-center justify-between mb-4 sm:mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 sm:mb-6">
               <h2 className="font-bold text-base sm:text-lg text-white">
                 {monthName}
               </h2>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setHighlightEventDates((prev) => !prev)}
+                  className={`font-semibold px-3 py-1 rounded-full border transition-all cursor-pointer flex items-center gap-1.5 ${
+                    highlightEventDates
+                      ? 'bg-cyan-500/25 border-cyan-400/70 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                      : 'bg-white/10 hover:bg-white/20 border-white/20 text-white/80'
+                  }`}
+                  title="Toggle highlighting for all dates with scheduled events"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Highlight Events</span>
+                </button>
                 <button
                   onClick={handlePrevMonth}
                   className="p-1.5 hover:bg-white/20 bg-white/10 border border-white/20 text-white rounded-full transition-colors cursor-pointer"
@@ -309,6 +339,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                 <button
                   onClick={handleNextMonth}
                   className="p-1.5 hover:bg-white/20 bg-white/10 border border-white/20 text-white rounded-full transition-colors cursor-pointer"
+                  title="Next Month"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -330,10 +361,12 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
             <div className="grid grid-cols-7 gap-1 sm:gap-2">
               {calendarCells.map((cell, idx) => {
                 const isSelected = cell.dateStr === selectedDate;
+                const isToday = cell.dateStr === todayStr;
                 const dayEvents = eventsByDate.get(cell.dateStr) || [];
                 const hasCalConflict = dayEvents.some((e) => e.hasCalendarConflict);
                 const hasDailyOverlap = dayEvents.some((e) => e.hasDailyActivityOverlap);
                 const hasAnyEvent = dayEvents.length > 0;
+                const isEventHighlighted = highlightEventDates && hasAnyEvent;
 
                 // Previous or next month days
                 if (!cell.isCurrentMonth) {
@@ -341,31 +374,88 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                     <div
                       key={idx}
                       onClick={() => setSelectedDate(cell.dateStr)}
-                      className="bg-white/5 border border-white/10 rounded-xl sm:rounded-2xl min-h-[48px] sm:min-h-[82px] p-1.5 sm:p-2.5 flex flex-col justify-between cursor-pointer transition-colors hover:bg-white/10"
+                      className={`rounded-xl sm:rounded-2xl min-h-[48px] sm:min-h-[82px] p-1.5 sm:p-2.5 flex flex-col justify-between cursor-pointer transition-all ${
+                        isSelected
+                          ? 'bg-blue-600/80 border border-blue-400/70 shadow-[0_4px_14px_rgba(37,99,235,0.45)]'
+                          : isToday
+                          ? 'bg-emerald-500/20 border-2 border-emerald-400/80 shadow-[0_0_16px_rgba(16,185,129,0.3)]'
+                          : isEventHighlighted
+                          ? hasCalConflict
+                            ? 'bg-red-500/18 border border-red-400/60 hover:bg-red-500/25'
+                            : hasDailyOverlap
+                            ? 'bg-amber-500/18 border border-amber-400/60 hover:bg-amber-500/25'
+                            : 'bg-cyan-500/18 border border-cyan-400/60 hover:bg-cyan-500/25'
+                          : 'bg-white/5 border border-white/10 hover:bg-white/10'
+                      }`}
                     >
-                      <div className="text-right text-[11px] sm:text-xs font-medium text-white/35">
-                        {cell.dayNumber}
+                      <div className="flex items-center justify-between gap-1">
+                        {isToday ? (
+                          <span className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center text-[11px] sm:text-xs font-black">
+                            {cell.dayNumber}
+                          </span>
+                        ) : (
+                          <span className={`text-[11px] sm:text-xs font-medium ${isEventHighlighted ? 'text-white/80' : 'text-white/35'}`}>
+                            {cell.dayNumber}
+                          </span>
+                        )}
                       </div>
-                      <div />
+                      {hasAnyEvent ? (
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              hasCalConflict
+                                ? 'bg-red-400'
+                                : hasDailyOverlap
+                                ? 'bg-amber-400'
+                                : 'bg-cyan-300'
+                            }`}
+                          />
+                          {isEventHighlighted && (
+                            <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-white/15 text-white/90">
+                              {dayEvents.length}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div />
+                      )}
                     </div>
                   );
                 }
+
+                const cellHighlightClass = isSelected
+                  ? isToday
+                    ? 'bg-blue-600 border-2 border-emerald-400 ring-2 ring-emerald-400/50 shadow-[0_4px_20px_rgba(37,99,235,0.55)] text-white'
+                    : 'bg-blue-600 border border-blue-400/70 shadow-[0_4px_16px_rgba(37,99,235,0.5)] text-white'
+                  : isToday && isEventHighlighted
+                  ? 'bg-gradient-to-br from-emerald-500/30 to-cyan-500/25 border-2 border-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.4)] hover:from-emerald-500/40 hover:to-cyan-500/35 text-white'
+                  : isToday
+                  ? 'bg-emerald-500/22 border-2 border-emerald-400/85 shadow-[0_0_18px_rgba(16,185,129,0.35)] hover:bg-emerald-500/30 text-white'
+                  : isEventHighlighted
+                  ? hasCalConflict
+                    ? 'bg-red-500/22 border border-red-400/75 shadow-[0_0_16px_rgba(248,113,113,0.3)] hover:bg-red-500/30 text-white'
+                    : hasDailyOverlap
+                    ? 'bg-amber-500/22 border border-amber-400/75 shadow-[0_0_16px_rgba(251,191,36,0.3)] hover:bg-amber-500/30 text-white'
+                    : 'bg-cyan-500/22 border border-cyan-400/75 shadow-[0_0_16px_rgba(34,211,238,0.28)] hover:bg-cyan-500/30 text-white'
+                  : hasAnyEvent
+                  ? 'bg-white/15 border border-blue-400/40 hover:bg-white/25 text-white'
+                  : highlightEventDates
+                  ? 'bg-white/6 border border-white/10 hover:bg-white/15 text-white/80'
+                  : 'bg-white/10 border border-white/15 hover:bg-white/20 text-white';
 
                 return (
                   <div
                     key={idx}
                     onClick={() => setSelectedDate(cell.dateStr)}
-                    className={`rounded-xl sm:rounded-2xl min-h-[48px] sm:min-h-[82px] p-1.5 sm:p-2.5 flex flex-col justify-between cursor-pointer transition-all ${
-                      isSelected
-                        ? 'bg-blue-600 border border-blue-400/60 shadow-[0_4px_16px_rgba(37,99,235,0.5)] text-white'
-                        : hasAnyEvent
-                        ? 'bg-white/15 border border-blue-400/40 hover:bg-white/25 text-white'
-                        : 'bg-white/10 border border-white/15 hover:bg-white/20 text-white'
-                    }`}
+                    className={`rounded-xl sm:rounded-2xl min-h-[48px] sm:min-h-[82px] p-1.5 sm:p-2.5 flex flex-col justify-between cursor-pointer transition-all ${cellHighlightClass}`}
                   >
-                    <div>
+                    <div className="flex items-start justify-between gap-1">
                       {isSelected ? (
                         <div className="w-6 h-6 rounded-full bg-white text-blue-700 flex items-center justify-center text-xs font-black shadow-sm">
+                          {cell.dayNumber}
+                        </div>
+                      ) : isToday ? (
+                        <div className="w-6 h-6 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center text-xs font-black shadow-sm">
                           {cell.dayNumber}
                         </div>
                       ) : (
@@ -373,28 +463,45 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                           {cell.dayNumber}
                         </span>
                       )}
+
+                      {isToday && (
+                        <span className="hidden sm:inline-block text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-emerald-400/25 text-emerald-200 border border-emerald-400/50">
+                          Today
+                        </span>
+                      )}
                     </div>
 
                     {/* Event indicators */}
                     {hasAnyEvent && (
-                      <div className="flex items-center gap-1 mt-1">
-                        {hasCalConflict && (
-                          <span
-                            className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.8)]"
-                            title="Calendar Collision"
-                          />
-                        )}
-                        {hasDailyOverlap && (
-                          <span
-                            className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
-                            title="Daily Activity Overlap"
-                          />
-                        )}
-                        {!hasCalConflict && !hasDailyOverlap && (
-                          <span
-                            className="w-2 h-2 rounded-full bg-blue-300 shadow-[0_0_6px_rgba(147,197,253,0.8)]"
-                            title="Fleet Event"
-                          />
+                      <div className="flex items-center justify-between gap-1 mt-1">
+                        <div className="flex items-center gap-1">
+                          {hasCalConflict && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.8)]"
+                              title="Calendar Collision"
+                            />
+                          )}
+                          {hasDailyOverlap && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
+                              title="Daily Activity Overlap"
+                            />
+                          )}
+                          {!hasCalConflict && !hasDailyOverlap && (
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                isEventHighlighted
+                                  ? 'bg-cyan-300 shadow-[0_0_8px_rgba(103,232,249,0.95)]'
+                                  : 'bg-blue-300 shadow-[0_0_6px_rgba(147,197,253,0.8)]'
+                              }`}
+                              title="Fleet Event"
+                            />
+                          )}
+                        </div>
+                        {isEventHighlighted && (
+                          <span className="hidden sm:inline-block text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-white/15 text-white border border-white/20">
+                            {dayEvents.length === 1 ? '1 event' : `${dayEvents.length} events`}
+                          </span>
                         )}
                       </div>
                     )}
@@ -405,7 +512,15 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
           </div>
 
           {/* Visual Legend */}
-          <div className="flex items-center gap-6 mt-4 text-xs text-white/80 font-medium px-2">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-4 text-xs text-white/80 font-medium px-2">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+              <span>Today</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-cyan-300 shadow-[0_0_6px_rgba(103,232,249,0.9)]" />
+              <span>Scheduled event</span>
+            </div>
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.8)]" />
               <span>Calendar-to-calendar conflict</span>

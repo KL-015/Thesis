@@ -80,7 +80,7 @@ const NIMBUS_CSS = `
 /* ---------- the water shader ---------- */
 const VERT = `attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}`
 const FRAG = `precision highp float;
-uniform vec2 uRes;uniform float uDpr;uniform float uTime;uniform vec4 uPill;
+uniform vec2 uRes;uniform vec2 uBuf;uniform float uTime;uniform vec4 uPill;
 uniform vec4 uBlob[6];uniform float uSy[6];uniform vec4 uRip[6];uniform vec3 uMouse;uniform float uDark;uniform float uAmb;
 uniform float uVert;uniform float uRadius;
 float sdRB(vec2 p,vec2 b,float r){vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
@@ -102,7 +102,7 @@ float waves(vec2 p){float w=0.;
 float H(vec2 p){float dp=pillD(p);return lens(dp,min(uPill.z,uPill.w)*.36)*2.4+lens(dropD(p),11.)*7.5+waves(p)*smoothstep(0.,7.,-dp);}
 float caus(vec2 p,float t){vec2 q=p;float c=0.;for(int i=0;i<3;i++){q+=vec2(sin(q.y*1.1+t),cos(q.x*1.3-t*.7))*.6;c+=1./(1.+16.*abs(sin(q.x)*sin(q.y)));}return c/3.;}
 void main(){
- vec2 p=vec2(gl_FragCoord.x,uRes.y*uDpr-gl_FragCoord.y)/uDpr;
+ vec2 p=vec2(gl_FragCoord.x,uBuf.y-gl_FragCoord.y)*(uRes/max(uBuf,vec2(1.)));
  float dp=pillD(p);float dd=dropD(p);
  float h0=H(p);vec3 n=normalize(vec3(h0-H(p+vec2(1.,0.)),h0-H(p+vec2(0.,1.)),1.));
  vec3 V=vec3(0.,0.,1.);
@@ -186,7 +186,7 @@ function initGL(canvas: HTMLCanvasElement) {
   gl.enableVertexAttribArray(loc)
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
   const u: Record<string, WebGLUniformLocation | null> = {}
-  for (const n of ["uRes", "uDpr", "uTime", "uPill", "uBlob", "uSy", "uRip", "uMouse", "uDark", "uAmb", "uVert", "uRadius"]) {
+  for (const n of ["uRes", "uBuf", "uTime", "uPill", "uBlob", "uSy", "uRip", "uMouse", "uDark", "uAmb", "uVert", "uRadius"]) {
     u[n] = gl.getUniformLocation(p, n)
   }
   return { gl, u }
@@ -239,10 +239,21 @@ export function LiquidNavbar({
     const r = T.r * (1 - 0.3 * thin)
     if (s.glc) {
       const { gl: g, u } = s.glc
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const cv = canvasRef.current
+      const W = s.w + PAD * 2
+      const Hh = s.h + PAD * 2
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 0.25), 2)
+      const targetW = Math.max(1, Math.round(W * dpr))
+      const targetH = Math.max(1, Math.round(Hh * dpr))
+      if (cv && (cv.width !== targetW || cv.height !== targetH)) {
+        cv.width = targetW
+        cv.height = targetH
+        cv.style.width = `${W}px`
+        cv.style.height = `${Hh}px`
+      }
       g.viewport(0, 0, g.drawingBufferWidth, g.drawingBufferHeight)
-      g.uniform2f(u.uRes, s.w + PAD * 2, s.h + PAD * 2)
-      g.uniform1f(u.uDpr, dpr)
+      g.uniform2f(u.uRes, W, Hh)
+      g.uniform2f(u.uBuf, g.drawingBufferWidth, g.drawingBufferHeight)
       g.uniform1f(u.uTime, s.time)
       g.uniform4f(u.uPill, PAD, PAD, s.w, s.h)
       g.uniform1f(u.uVert, isVert ? 1 : 0)
@@ -452,12 +463,14 @@ export function LiquidNavbar({
 
     const cv = canvasRef.current
     if (cv) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 0.25), 2)
       const W = s.w + PAD * 2
       const Hh = s.h + PAD * 2
-      if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(Hh * dpr)) {
-        cv.width = Math.round(W * dpr)
-        cv.height = Math.round(Hh * dpr)
+      const targetW = Math.max(1, Math.round(W * dpr))
+      const targetH = Math.max(1, Math.round(Hh * dpr))
+      if (cv.width !== targetW || cv.height !== targetH) {
+        cv.width = targetW
+        cv.height = targetH
         cv.style.width = `${W}px`
         cv.style.height = `${Hh}px`
       }
@@ -518,8 +531,18 @@ export function LiquidNavbar({
       }
     })
     if (navRef.current) ro.observe(navRef.current)
-    return () => ro.disconnect()
-  }, [])
+    const onZoomOrResize = () => {
+      measureRef.current()
+      draw()
+    }
+    window.addEventListener("resize", onZoomOrResize)
+    window.visualViewport?.addEventListener("resize", onZoomOrResize)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener("resize", onZoomOrResize)
+      window.visualViewport?.removeEventListener("resize", onZoomOrResize)
+    }
+  }, [draw])
 
   React.useEffect(() => {
     loop()
@@ -528,7 +551,10 @@ export function LiquidNavbar({
   /* ---- interaction ---- */
   const local = (clientX: number, clientY: number) => {
     const r = navRef.current!.getBoundingClientRect()
-    return { x: clientX - r.left + PAD, y: clientY - r.top + PAD }
+    const s = st.current
+    const scaleX = r.width ? s.w / r.width : 1
+    const scaleY = r.height ? s.h / r.height : 1
+    return { x: (clientX - r.left) * scaleX + PAD, y: (clientY - r.top) * scaleY + PAD }
   }
 
   const ripple = (x: number, y: number, amp: number) => {

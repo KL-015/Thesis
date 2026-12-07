@@ -17,6 +17,7 @@ import { DutiesView } from './components/duties/DutiesView';
 import { AccountManagementView } from './components/accounts/AccountManagementView';
 import { LoginModal } from './components/auth/LoginModal';
 import { AddUserModal } from './components/auth/AddUserModal';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { CheckCircle2, X } from 'lucide-react';
 
 const AppContent: React.FC = () => {
@@ -127,6 +128,9 @@ const AppContent: React.FC = () => {
         isOpen={isAddUserModalOpen}
         onClose={() => setIsAddUserModalOpen(false)}
       />
+
+      {/* PWA Offline Indicator */}
+      <OfflineIndicator />
     </div>
   );
 };

@@ -272,6 +272,12 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return loadFromStorage<DailyActivity[]>('daily_activities', INITIAL_DAILY_ACTIVITIES);
   });
 
+  const [activityHighlights, setActivityHighlights] = useState<Record<string, boolean>>(() =>
+    loadFromStorage<Record<string, boolean>>('activity_highlights', {})
+  );
+  const activityHighlightsRef = useRef<Record<string, boolean>>(activityHighlights);
+  activityHighlightsRef.current = activityHighlights;
+
   const [memoGroups, setMemoGroups] = useState<MemoGroup[]>(() => {
     return loadFromStorage<MemoGroup[]>('memo_groups', INITIAL_MEMO_GROUPS);
   });
@@ -382,6 +388,10 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     saveToStorage('daily_activities', dailyActivities);
   }, [dailyActivities]);
+
+  useEffect(() => {
+    saveToStorage('activity_highlights', activityHighlights);
+  }, [activityHighlights]);
 
   useEffect(() => {
     saveToStorage('memo_groups', memoGroups);
@@ -639,7 +649,13 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (!error && Array.isArray(data) && isMounted && mutationEpochRef.current === startEpoch) {
           for (const item of data) {
             if (item.key === 'uniforms' && item.value) {
-              setIfChanged(setUniformData, item.value);
+              const u = item.value;
+              setIfChanged(setUniformData, {
+                primaryLabel: String(u.primaryLabel ?? 'UNIFORM OF THE DAY').toUpperCase(),
+                primaryValue: String(u.primaryValue ?? 'NAVY BLUE SHIRT W/ JEANS').toUpperCase(),
+                secondaryLabel: String(u.secondaryLabel ?? 'ENRICHMENT UNIFORM OF THE DAY').toUpperCase(),
+                secondaryValue: String(u.secondaryValue ?? 'ANY ATHLETIC ATTIRE').toUpperCase(),
+              });
             } else if (item.key === 'fleet_roster' && item.value) {
               setIfChanged(setFleetData, item.value);
             } else if (item.key === 'total_strength' && item.value) {
@@ -653,6 +669,10 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               }
             } else if (item.key === 'memo_groups' && Array.isArray(item.value)) {
               setIfChanged(setMemoGroups, item.value);
+            } else if (item.key === 'daily_activity_highlights' && item.value && typeof item.value === 'object') {
+              const nextMap = item.value as Record<string, boolean>;
+              activityHighlightsRef.current = nextMap;
+              setIfChanged(setActivityHighlights, nextMap);
             } else if (item.key === 'tab_updates' && item.value && typeof item.value === 'object') {
               const incoming = item.value as TabUpdatesMap;
               const merged: TabUpdatesMap = { ...tabUpdatesRef.current };
@@ -1174,6 +1194,14 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
     );
 
+    const prevHighlights = activityHighlightsRef.current;
+    let nextHighlights = prevHighlights;
+    if (activity.isHighlighted !== undefined) {
+      nextHighlights = { ...prevHighlights, [newAct.id]: activity.isHighlighted };
+      activityHighlightsRef.current = nextHighlights;
+      setActivityHighlights(nextHighlights);
+    }
+
     try {
       const res = await apiPost('daily-activities', {
         id: newAct.id,
@@ -1190,7 +1218,12 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         console.error('Daily activity insert error:', res.error);
         showSyncNotification(`✗ Failed to sync daily activity: ${res.error}`);
         setDailyActivities((prev) => prev.filter((a) => a.id !== newAct.id));
+        activityHighlightsRef.current = prevHighlights;
+        setActivityHighlights(prevHighlights);
       } else {
+        if (activity.isHighlighted !== undefined) {
+          await apiPost('board-meta', { key: 'daily_activity_highlights', value: nextHighlights });
+        }
         recordTabUpdate(['daily']);
         showSyncNotification('✓ Daily Activity added & published to QD Schedule!');
       }
@@ -1198,6 +1231,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.error('Daily activity insert exception:', e);
       showSyncNotification(`✗ Failed to sync daily activity: ${e?.message || e}`);
       setDailyActivities((prev) => prev.filter((a) => a.id !== newAct.id));
+      activityHighlightsRef.current = prevHighlights;
+      setActivityHighlights(prevHighlights);
     }
   };
 
@@ -1213,6 +1248,14 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         .map((a) => (a.id === id ? { ...a, ...partial } : a))
         .sort((a, b) => militaryTimeToMinutes(a.startTime) - militaryTimeToMinutes(b.startTime))
     );
+
+    const prevHighlights = activityHighlightsRef.current;
+    let nextHighlights = prevHighlights;
+    if (partial.isHighlighted !== undefined) {
+      nextHighlights = { ...prevHighlights, [id]: partial.isHighlighted };
+      activityHighlightsRef.current = nextHighlights;
+      setActivityHighlights(nextHighlights);
+    }
 
     try {
       const updateObj: Record<string, any> = {};
@@ -1243,15 +1286,35 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           console.error('Daily activity update error:', res.error);
           showSyncNotification(`✗ Failed to sync daily activity update: ${res.error}`);
           setDailyActivities(previousActivities);
-        } else {
-          recordTabUpdate(['daily']);
-          showSyncNotification('✓ Daily Activity updated & synced live!');
+          activityHighlightsRef.current = prevHighlights;
+          setActivityHighlights(prevHighlights);
+          return;
         }
+      }
+      if (partial.isHighlighted !== undefined) {
+        const metaRes = await apiPost('board-meta', {
+          key: 'daily_activity_highlights',
+          value: nextHighlights,
+        });
+        if (metaRes.error) {
+          console.error('Daily activity highlight sync error:', metaRes.error);
+          showSyncNotification(`✗ Failed to sync activity highlight: ${metaRes.error}`);
+          setDailyActivities(previousActivities);
+          activityHighlightsRef.current = prevHighlights;
+          setActivityHighlights(prevHighlights);
+          return;
+        }
+      }
+      if (Object.keys(updateObj).length > 0 || partial.isHighlighted !== undefined) {
+        recordTabUpdate(['daily']);
+        showSyncNotification('✓ Daily Activity updated & synced live!');
       }
     } catch (e: any) {
       console.error('Daily activity update exception:', e);
       showSyncNotification(`✗ Failed to sync daily activity update: ${e?.message || e}`);
       setDailyActivities(previousActivities);
+      activityHighlightsRef.current = prevHighlights;
+      setActivityHighlights(prevHighlights);
     }
   };
 
@@ -1261,13 +1324,30 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const previousActivities = dailyActivities;
     setDailyActivities((prev) => prev.filter((a) => a.id !== id));
 
+    const prevHighlights = activityHighlightsRef.current;
+    const hasHighlightEntry = id in prevHighlights;
+    let nextHighlights = prevHighlights;
+    if (hasHighlightEntry) {
+      nextHighlights = { ...prevHighlights };
+      delete nextHighlights[id];
+      activityHighlightsRef.current = nextHighlights;
+      setActivityHighlights(nextHighlights);
+    }
+
     try {
       const res = await apiDelete(`daily-activities/${id}`);
       if (res.error) {
         console.error('Daily activity delete error:', res.error);
         showSyncNotification(`✗ Failed to delete daily activity: ${res.error}`);
         setDailyActivities(previousActivities);
+        if (hasHighlightEntry) {
+          activityHighlightsRef.current = prevHighlights;
+          setActivityHighlights(prevHighlights);
+        }
       } else {
+        if (hasHighlightEntry) {
+          await apiPost('board-meta', { key: 'daily_activity_highlights', value: nextHighlights });
+        }
         recordTabUpdate(['daily']);
         showSyncNotification('✓ Daily Activity deleted from QD Schedule!');
       }
@@ -1275,6 +1355,10 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.error('Daily activity delete exception:', e);
       showSyncNotification(`✗ Failed to delete daily activity: ${e?.message || e}`);
       setDailyActivities(previousActivities);
+      if (hasHighlightEntry) {
+        activityHighlightsRef.current = prevHighlights;
+        setActivityHighlights(prevHighlights);
+      }
     }
   };
 
@@ -1779,10 +1863,16 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }) => {
     if (!canEditDailyActivities) return;
     mutationEpochRef.current += 1;
+    const normalized = {
+      primaryLabel: data.primaryLabel.toUpperCase(),
+      primaryValue: data.primaryValue.toUpperCase(),
+      secondaryLabel: data.secondaryLabel.toUpperCase(),
+      secondaryValue: data.secondaryValue.toUpperCase(),
+    };
     const previousUniformData = uniformData;
-    setUniformData(data);
+    setUniformData(normalized);
     try {
-      const res = await apiPost('board-meta', { key: 'uniforms', value: data });
+      const res = await apiPost('board-meta', { key: 'uniforms', value: normalized });
       if (res.error) {
         console.error('Uniform data post error:', res.error);
         showSyncNotification(`✗ Failed to sync uniform requirements: ${res.error}`);
@@ -1856,6 +1946,16 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const clearResetNotification = () => setResetNotification(null);
 
+  const resolvedDailyActivities = useMemo(
+    () =>
+      dailyActivities.map((act) =>
+        act.id in activityHighlights
+          ? { ...act, isHighlighted: activityHighlights[act.id] }
+          : act
+      ),
+    [dailyActivities, activityHighlights]
+  );
+
   return (
     <FleetContext.Provider
       value={{
@@ -1884,7 +1984,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateFleetEvent,
         deleteFleetEvent,
         checkConflicts,
-        dailyActivities,
+        dailyActivities: resolvedDailyActivities,
         addDailyActivity,
         updateDailyActivity,
         deleteDailyActivity,
