@@ -4,6 +4,7 @@ import { createServer as createViteServer } from 'vite';
 import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 dotenv.config();
@@ -30,6 +31,39 @@ const supabaseAnonKey =
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 const OFFICER_PERMISSIONS_META_KEY = 'officer_permissions';
+const OFFICER_CREDENTIALS_META_KEY = 'officer_credentials';
+const PBKDF2_ITERATIONS = 100000;
+
+function hashPassword(password: string): string {
+  const saltBytes = crypto.randomBytes(16);
+  const saltHex = saltBytes.toString('hex');
+  const hashHex = crypto
+    .pbkdf2Sync(password, saltBytes, PBKDF2_ITERATIONS, 32, 'sha256')
+    .toString('hex');
+  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${saltHex}$${hashHex}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') {
+    return false;
+  }
+  const iterations = Number(parts[1]);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  if (!iterations || !saltHex || !expectedHex) return false;
+
+  try {
+    const saltBytes = Buffer.from(saltHex, 'hex');
+    const derived = crypto.pbkdf2Sync(password, saltBytes, iterations, 32, 'sha256');
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
 
 async function getOfficerPermissionsMap(): Promise<Record<string, any>> {
   try {
@@ -82,6 +116,69 @@ async function deleteOfficerPermissionsFromMeta(officerId: string): Promise<void
   }
 }
 
+async function getOfficerCredentialsMap(): Promise<Record<string, string>> {
+  try {
+    const { data, error } = await supabase
+      .from('board_meta')
+      .select('value')
+      .eq('key', OFFICER_CREDENTIALS_META_KEY)
+      .maybeSingle();
+    if (!error && data?.value && typeof data.value === 'object') {
+      return data.value as Record<string, string>;
+    }
+  } catch (err) {
+    console.warn('Could not fetch officer_credentials from board_meta:', err);
+  }
+  return {};
+}
+
+async function saveOfficerCredentialToMeta(officerId: string, passwordHash: string): Promise<void> {
+  if (!officerId || !passwordHash) return;
+  const currentMap = await getOfficerCredentialsMap();
+  const nextMap = { ...currentMap, [officerId]: passwordHash };
+  const { error } = await supabase.from('board_meta').upsert(
+    [
+      {
+        key: OFFICER_CREDENTIALS_META_KEY,
+        value: nextMap,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+async function deleteOfficerCredentialFromMeta(officerId: string): Promise<void> {
+  if (!officerId) return;
+  const currentMap = await getOfficerCredentialsMap();
+  if (officerId in currentMap) {
+    const nextMap = { ...currentMap };
+    delete nextMap[officerId];
+    await supabase.from('board_meta').upsert(
+      [
+        {
+          key: OFFICER_CREDENTIALS_META_KEY,
+          value: nextMap,
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      { onConflict: 'key' }
+    );
+  }
+}
+
+function sanitizeOfficerRow(row: any, permissions?: any, hasPassword?: boolean): Record<string, any> {
+  const { password_hash: _ph, password: _pw, ...safeRow } = row || {};
+  return {
+    ...safeRow,
+    permissions: safeRow.permissions || permissions || undefined,
+    has_password: Boolean(hasPassword),
+  };
+}
+
 function pickColumns(source: Record<string, any>, allowed: string[]): Record<string, any> {
   const result: Record<string, any> = {};
   for (const key of allowed) {
@@ -101,6 +198,7 @@ const OFFICER_COLUMNS = [
   'role',
   'is_active',
   'permissions',
+  'password_hash',
   'created_at',
 ];
 
@@ -182,16 +280,16 @@ const DAILY_ACTIVITY_COLUMNS = [
 // 1. OFFICERS
 app.get('/api/officers', async (req, res) => {
   try {
-    const [{ data, error }, permMap] = await Promise.all([
+    const [{ data, error }, permMap, credMap] = await Promise.all([
       supabase.from('officers').select('*').order('created_at', { ascending: false }),
       getOfficerPermissionsMap(),
+      getOfficerCredentialsMap(),
     ]);
     if (error) return res.status(400).json({ error: error.message });
 
-    const enriched = (data || []).map((row: any) => ({
-      ...row,
-      permissions: row.permissions || permMap[row.id] || undefined,
-    }));
+    const enriched = (data || []).map((row: any) =>
+      sanitizeOfficerRow(row, permMap[row.id], Boolean(row.password_hash || credMap[row.id]))
+    );
     return res.json({ data: enriched });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
@@ -200,12 +298,18 @@ app.get('/api/officers', async (req, res) => {
 
 app.post('/api/officers', async (req, res) => {
   try {
-    const payload = pickColumns(req.body || {}, OFFICER_COLUMNS);
-    const { permissions, ...corePayload } = payload;
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const passwordHash = rawPassword ? hashPassword(rawPassword) : undefined;
+
+    const payload = pickColumns(
+      { ...(req.body || {}), ...(passwordHash ? { password_hash: passwordHash } : {}) },
+      OFFICER_COLUMNS
+    );
+    const { permissions, password_hash: _ph, ...corePayload } = payload;
 
     let result = await supabase.from('officers').insert([payload]).select();
 
-    // Fallback if Supabase officers table doesn't have the `permissions` column
+    // Fallback if Supabase officers table doesn't have custom columns (`permissions` / `password_hash`)
     if (result.error && /column|schema cache/i.test(result.error.message)) {
       result = await supabase.from('officers').insert([corePayload]).select();
     }
@@ -213,12 +317,23 @@ app.post('/api/officers', async (req, res) => {
     if (result.error) return res.status(400).json({ error: result.error.message });
 
     const saved = result.data?.[0];
-    if (saved && permissions !== undefined) {
-      await saveOfficerPermissionsToMeta(saved.id, permissions);
+    if (saved) {
+      if (permissions !== undefined) {
+        await saveOfficerPermissionsToMeta(saved.id, permissions);
+      }
+      if (passwordHash) {
+        await saveOfficerCredentialToMeta(saved.id, passwordHash);
+      }
     }
 
     return res.json({
-      data: saved ? { ...saved, permissions: saved.permissions || permissions } : saved,
+      data: saved
+        ? sanitizeOfficerRow(
+            saved,
+            saved.permissions || permissions,
+            Boolean(passwordHash || saved.password_hash)
+          )
+        : saved,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
@@ -228,20 +343,26 @@ app.post('/api/officers', async (req, res) => {
 app.put('/api/officers/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const payload = pickColumns(req.body || {}, OFFICER_COLUMNS);
-    const { permissions, ...corePayload } = payload;
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const passwordHash = rawPassword ? hashPassword(rawPassword) : undefined;
+
+    const payload = pickColumns(
+      { ...(req.body || {}), ...(passwordHash ? { password_hash: passwordHash } : {}) },
+      OFFICER_COLUMNS
+    );
+    const { permissions, password_hash: _ph, ...corePayload } = payload;
 
     let saved: any = null;
 
     if (Object.keys(payload).length > 0) {
       let result = await supabase.from('officers').update(payload).eq('id', id).select();
 
-      // Fallback if Supabase officers table doesn't have the `permissions` column
+      // Fallback if Supabase officers table doesn't have custom columns (`permissions` / `password_hash`)
       if (result.error && /column|schema cache/i.test(result.error.message)) {
         if (Object.keys(corePayload).length > 0) {
           result = await supabase.from('officers').update(corePayload).eq('id', id).select();
         } else {
-          // Only permissions were updated; fetch existing row to confirm it exists
+          // Only permissions/password updated; fetch existing row to confirm it exists
           result = await supabase.from('officers').select('*').eq('id', id);
         }
       }
@@ -257,9 +378,17 @@ app.put('/api/officers/:id', async (req, res) => {
     if (permissions !== undefined) {
       await saveOfficerPermissionsToMeta(id, permissions);
     }
+    if (passwordHash) {
+      await saveOfficerCredentialToMeta(id, passwordHash);
+    }
 
+    const credMap = passwordHash ? {} : await getOfficerCredentialsMap();
     return res.json({
-      data: { ...saved, permissions: saved.permissions || permissions },
+      data: sanitizeOfficerRow(
+        saved,
+        saved.permissions || permissions,
+        Boolean(passwordHash || saved.password_hash || credMap[id])
+      ),
     });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
@@ -271,10 +400,94 @@ app.delete('/api/officers/:id', async (req, res) => {
     const { id } = req.params;
     const { error } = await supabase.from('officers').delete().eq('id', id);
     if (error) return res.status(400).json({ error: error.message });
-    await deleteOfficerPermissionsFromMeta(id);
+    await Promise.all([deleteOfficerPermissionsFromMeta(id), deleteOfficerCredentialFromMeta(id)]);
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
+  }
+});
+
+// 1B. OFFICER & ADMIN CREDENTIAL VERIFICATION
+app.post('/api/auth/verify', async (req, res) => {
+  try {
+    const identifier = String(req.body?.identifier || '').trim();
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    const clean = identifier.toLowerCase();
+
+    if (!clean) {
+      return res.status(400).json({ error: 'Please enter your email or username.' });
+    }
+
+    const [{ data, error }, permMap, credMap] = await Promise.all([
+      supabase.from('officers').select('*'),
+      getOfficerPermissionsMap(),
+      getOfficerCredentialsMap(),
+    ]);
+    if (error) return res.status(400).json({ error: error.message });
+
+    const rows = data || [];
+    const found = rows.find(
+      (row: any) =>
+        row.is_active !== false &&
+        (String(row.email || '').trim().toLowerCase() === clean ||
+          String(row.username || '').trim().toLowerCase() === clean)
+    );
+
+    if (!found) {
+      // Built-in default administrator fallback if not yet stored in Supabase officers table
+      if (clean === 'admin' || clean === 'admin@fleet.ops') {
+        const storedAdminHash = credMap['usr-1'];
+        if (storedAdminHash) {
+          if (!password || !verifyPassword(password, storedAdminHash)) {
+            return res.status(401).json({ error: 'Incorrect administrator password.' });
+          }
+        } else if (password !== 'admin123') {
+          return res.status(401).json({ error: 'Incorrect administrator password.' });
+        }
+        return res.json({
+          data: {
+            id: 'usr-1',
+            username: 'admin',
+            email: 'admin@fleet.ops',
+            title: 'Administrator',
+            full_name: 'Administrator',
+            role: 'admin',
+            is_active: true,
+            created_at: '2026-01-10',
+            has_password: true,
+          },
+        });
+      }
+
+      return res.status(401).json({
+        error: `Access Denied: The email "${identifier}" is not recognized in the system. An Administrator must add your account before you can log in.`,
+      });
+    }
+
+    const storedHash = credMap[found.id] || found.password_hash;
+    if (storedHash) {
+      if (!password) {
+        return res.status(401).json({ error: 'Please enter your password to sign in.' });
+      }
+      if (!verifyPassword(password, storedHash)) {
+        return res.status(401).json({
+          error:
+            found.role === 'admin'
+              ? 'Incorrect administrator password.'
+              : 'Incorrect email or password.',
+        });
+      }
+    } else if (found.role === 'admin') {
+      if (!password || password !== 'admin123') {
+        return res.status(401).json({ error: 'Incorrect administrator password.' });
+      }
+    }
+
+    return res.json({
+      data: sanitizeOfficerRow(found, found.permissions || permMap[found.id], Boolean(storedHash)),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Verification server error' });
   }
 });
 

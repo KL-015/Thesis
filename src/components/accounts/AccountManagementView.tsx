@@ -9,6 +9,8 @@ import {
   Lock,
   Shield,
   Mail,
+  Eye,
+  EyeOff,
   ShieldCheck,
   CheckSquare,
   Square,
@@ -31,6 +33,8 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<UserRole>('fleet_officer');
   
@@ -98,6 +102,7 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
     setEmail('');
     setUsername('');
     setPassword('');
+    setShowPassword(false);
     setFullName('');
     setRole('fleet_officer');
     setPermissions({
@@ -118,6 +123,7 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
     setEmail(user.email || `${user.username}@fleet.ops`);
     setUsername(user.username);
     setPassword('');
+    setShowPassword(false);
     setFullName(user.fullName);
     setRole(user.role);
     setPermissions(
@@ -140,6 +146,7 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
 
     const cleanTitle = title.trim();
     const cleanEmail = email.trim().toLowerCase();
+    const cleanPassword = password.trim();
 
     if (!cleanTitle) {
       setErrorMsg('Title / Duty Rank is required.');
@@ -151,9 +158,20 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
       return;
     }
 
+    if (!editingUser && (!cleanPassword || cleanPassword.length < 6)) {
+      setErrorMsg('Please set a password (minimum 6 characters) for the new user.');
+      return;
+    }
+
+    if (editingUser && cleanPassword && cleanPassword.length < 6) {
+      setErrorMsg('New password must be at least 6 characters.');
+      return;
+    }
+
     const cleanFullName = fullName.trim() || cleanTitle;
     const cleanUsername = username.trim() || cleanEmail.split('@')[0].replace(/[^a-z0-9_-]/g, '_');
 
+    setIsSubmitting(true);
     if (editingUser) {
       await updateUserAccount(editingUser.id, {
         title: cleanTitle,
@@ -162,8 +180,9 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
         fullName: cleanFullName,
         role,
         permissions,
-        ...(password.trim() ? { password: password.trim() } : {}),
+        ...(cleanPassword ? { password: cleanPassword } : {}),
       });
+      setIsSubmitting(false);
       setIsCreateOpen(false);
     } else {
       const res = await createUserAccount({
@@ -171,11 +190,13 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
         rank: cleanTitle,
         email: cleanEmail,
         username: cleanUsername,
+        password: cleanPassword,
         fullName: cleanFullName,
         role,
         isActive: true,
         permissions,
       });
+      setIsSubmitting(false);
 
       if (res.success) {
         setIsCreateOpen(false);
@@ -247,15 +268,23 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
                   </td>
                   <td className="py-3.5 px-4">
                     <div className="space-y-1.5">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border backdrop-blur-md inline-block ${
-                          u.role === 'admin'
-                            ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
-                            : 'bg-blue-500/20 text-blue-200 border-blue-400/40'
-                        }`}
-                      >
-                        {u.role.replace('_', ' ')}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full border backdrop-blur-md inline-block ${
+                            u.role === 'admin'
+                              ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+                              : 'bg-blue-500/20 text-blue-200 border-blue-400/40'
+                          }`}
+                        >
+                          {u.role.replace('_', ' ')}
+                        </span>
+                        {u.hasPassword && (
+                          <span className="inline-flex items-center gap-1 text-[9px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-400/30">
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>Password Set</span>
+                          </span>
+                        )}
+                      </div>
 
                       {u.role !== 'admin' && (
                         <div className="flex flex-wrap gap-1">
@@ -367,6 +396,38 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
                     placeholder="e.g. officer@fleet.ops"
                     className="w-full pl-10 pr-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white font-mono placeholder-white/40 focus:outline-none focus:border-blue-400 focus:bg-white/15 transition-all"
                   />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-white/80 font-semibold mb-1.5 flex items-center justify-between">
+                  <span>{editingUser ? 'New Password (Optional)' : 'Account Password *'}</span>
+                  <span className="text-[10px] text-blue-300 font-normal">Saved to Supabase</span>
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-white/40 absolute left-3.5 top-3" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required={!editingUser}
+                    minLength={editingUser && !password ? undefined : 6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      editingUser
+                        ? 'Leave blank to keep current password'
+                        : 'Set password (min. 6 characters)'
+                    }
+                    autoComplete="new-password"
+                    className="w-full pl-10 pr-10 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white font-mono placeholder-white/40 focus:outline-none focus:border-blue-400 focus:bg-white/15 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-2.5 text-white/50 hover:text-white p-0.5 cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 
@@ -490,10 +551,17 @@ export const AccountManagementView: React.FC<{ onOpenLogin: () => void }> = ({ o
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-full shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 transition-all flex items-center gap-1.5 cursor-pointer"
+                  disabled={isSubmitting}
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold rounded-full shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 transition-all flex items-center gap-1.5 cursor-pointer"
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>{editingUser ? 'Save Changes' : 'Add User'}</span>
+                  <span>
+                    {isSubmitting
+                      ? 'Saving to Supabase...'
+                      : editingUser
+                      ? 'Save Changes'
+                      : 'Add User'}
+                  </span>
                 </button>
               </div>
             </form>

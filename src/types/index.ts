@@ -15,6 +15,7 @@ export interface UserAccount {
   email?: string;
   title?: string;
   password?: string;
+  hasPassword?: boolean;
   fullName: string;
   rank: string;
   role: UserRole;

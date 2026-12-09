@@ -21,6 +21,8 @@ function getDirectClient(): SupabaseClient {
 }
 
 const OFFICER_PERMISSIONS_META_KEY = 'officer_permissions';
+const OFFICER_CREDENTIALS_META_KEY = 'officer_credentials';
+const PBKDF2_ITERATIONS = 100000;
 
 const OFFICER_COLUMNS = [
   'id',
@@ -31,6 +33,7 @@ const OFFICER_COLUMNS = [
   'role',
   'is_active',
   'permissions',
+  'password_hash',
   'created_at',
 ];
 
@@ -127,6 +130,80 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.length % 2 === 0 ? hex : `0${hex}`;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function derivePbkdf2Hex(
+  password: string,
+  saltBytes: Uint8Array,
+  iterations: number
+): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('Secure cryptographic hashing requires HTTPS or server connection.');
+  }
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBuffer = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes as BufferSource,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derivedBuffer));
+}
+
+async function hashPasswordWeb(password: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const saltHex = bytesToHex(saltBytes);
+  const hashHex = await derivePbkdf2Hex(password, saltBytes, PBKDF2_ITERATIONS);
+  return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${saltHex}$${hashHex}`;
+}
+
+async function verifyPasswordWeb(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') return false;
+  const iterations = Number(parts[1]);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  if (!iterations || !saltHex || !expectedHex) return false;
+
+  try {
+    const derivedHex = await derivePbkdf2Hex(password, hexToBytes(saltHex), iterations);
+    if (derivedHex.length !== expectedHex.length) return false;
+    let diff = 0;
+    for (let i = 0; i < derivedHex.length; i++) {
+      diff |= derivedHex.charCodeAt(i) ^ expectedHex.charCodeAt(i);
+    }
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
 async function getOfficerPermissionsMap(): Promise<Record<string, any>> {
   try {
     const supabase = getDirectClient();
@@ -181,6 +258,72 @@ async function deleteOfficerPermissionsFromMeta(officerId: string): Promise<void
   }
 }
 
+async function getOfficerCredentialsMap(): Promise<Record<string, string>> {
+  try {
+    const supabase = getDirectClient();
+    const { data, error } = await supabase
+      .from('board_meta')
+      .select('value')
+      .eq('key', OFFICER_CREDENTIALS_META_KEY)
+      .maybeSingle();
+    if (!error && data?.value && typeof data.value === 'object') {
+      return data.value as Record<string, string>;
+    }
+  } catch (err) {
+    console.warn('Could not fetch officer_credentials from board_meta:', err);
+  }
+  return {};
+}
+
+async function saveOfficerCredentialToMeta(officerId: string, passwordHash: string): Promise<void> {
+  if (!officerId || !passwordHash) return;
+  const supabase = getDirectClient();
+  const currentMap = await getOfficerCredentialsMap();
+  const nextMap = { ...currentMap, [officerId]: passwordHash };
+  const { error } = await supabase.from('board_meta').upsert(
+    [
+      {
+        key: OFFICER_CREDENTIALS_META_KEY,
+        value: nextMap,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+async function deleteOfficerCredentialFromMeta(officerId: string): Promise<void> {
+  if (!officerId) return;
+  const supabase = getDirectClient();
+  const currentMap = await getOfficerCredentialsMap();
+  if (officerId in currentMap) {
+    const nextMap = { ...currentMap };
+    delete nextMap[officerId];
+    await supabase.from('board_meta').upsert(
+      [
+        {
+          key: OFFICER_CREDENTIALS_META_KEY,
+          value: nextMap,
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      { onConflict: 'key' }
+    );
+  }
+}
+
+function sanitizeOfficerRow(row: any, permissions?: any, hasPassword?: boolean): Record<string, any> {
+  const { password_hash: _ph, password: _pw, ...safeRow } = row || {};
+  return {
+    ...safeRow,
+    permissions: safeRow.permissions || permissions || undefined,
+    has_password: Boolean(hasPassword),
+  };
+}
+
 async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: string }> {
   const supabase = getDirectClient();
   const path = endpoint.split('?')[0].replace(/^\/+/, '');
@@ -188,15 +331,15 @@ async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: strin
   try {
     switch (path) {
       case 'officers': {
-        const [{ data, error }, permMap] = await Promise.all([
+        const [{ data, error }, permMap, credMap] = await Promise.all([
           supabase.from('officers').select('*').order('created_at', { ascending: false }),
           getOfficerPermissionsMap(),
+          getOfficerCredentialsMap(),
         ]);
         if (error) return { error: error.message };
-        const enriched = (data || []).map((row: any) => ({
-          ...row,
-          permissions: row.permissions || permMap[row.id] || undefined,
-        }));
+        const enriched = (data || []).map((row: any) =>
+          sanitizeOfficerRow(row, permMap[row.id], Boolean(row.password_hash || credMap[row.id]))
+        );
         return { data: enriched as unknown as T };
       }
       case 'memos': {
@@ -270,19 +413,113 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
   try {
     switch (path) {
       case 'officers': {
-        const payload = pickColumns(body || {}, OFFICER_COLUMNS);
-        const { permissions, ...corePayload } = payload;
+        const rawPassword = typeof body?.password === 'string' ? body.password.trim() : '';
+        const passwordHash = rawPassword ? await hashPasswordWeb(rawPassword) : undefined;
+
+        const payload = pickColumns(
+          { ...(body || {}), ...(passwordHash ? { password_hash: passwordHash } : {}) },
+          OFFICER_COLUMNS
+        );
+        const { permissions, password_hash: _ph, ...corePayload } = payload;
         let result = await supabase.from('officers').insert([payload]).select();
         if (result.error && /column|schema cache/i.test(result.error.message)) {
           result = await supabase.from('officers').insert([corePayload]).select();
         }
         if (result.error) return { error: result.error.message };
         const saved = result.data?.[0];
-        if (saved && permissions !== undefined) {
-          await saveOfficerPermissionsToMeta(saved.id, permissions);
+        if (saved) {
+          if (permissions !== undefined) {
+            await saveOfficerPermissionsToMeta(saved.id, permissions);
+          }
+          if (passwordHash) {
+            await saveOfficerCredentialToMeta(saved.id, passwordHash);
+          }
         }
         return {
-          data: (saved ? { ...saved, permissions: saved.permissions || permissions } : saved) as T,
+          data: (saved
+            ? sanitizeOfficerRow(
+                saved,
+                saved.permissions || permissions,
+                Boolean(passwordHash || saved.password_hash)
+              )
+            : saved) as T,
+        };
+      }
+      case 'auth/verify': {
+        const identifier = String(body?.identifier || '').trim();
+        const password = typeof body?.password === 'string' ? body.password.trim() : '';
+        const clean = identifier.toLowerCase();
+        if (!clean) return { error: 'Please enter your email or username.' };
+
+        const [{ data, error }, permMap, credMap] = await Promise.all([
+          supabase.from('officers').select('*'),
+          getOfficerPermissionsMap(),
+          getOfficerCredentialsMap(),
+        ]);
+        if (error) return { error: error.message };
+
+        const found = (data || []).find(
+          (row: any) =>
+            row.is_active !== false &&
+            (String(row.email || '').trim().toLowerCase() === clean ||
+              String(row.username || '').trim().toLowerCase() === clean)
+        );
+
+        if (!found) {
+          if (clean === 'admin' || clean === 'admin@fleet.ops') {
+            const storedAdminHash = credMap['usr-1'];
+            if (storedAdminHash) {
+              if (!password || !(await verifyPasswordWeb(password, storedAdminHash))) {
+                return { error: 'Incorrect administrator password.' };
+              }
+            } else if (password !== 'admin123') {
+              return { error: 'Incorrect administrator password.' };
+            }
+            return {
+              data: {
+                id: 'usr-1',
+                username: 'admin',
+                email: 'admin@fleet.ops',
+                title: 'Administrator',
+                full_name: 'Administrator',
+                role: 'admin',
+                is_active: true,
+                created_at: '2026-01-10',
+                has_password: true,
+              } as unknown as T,
+            };
+          }
+
+          return {
+            error: `Access Denied: The email "${identifier}" is not recognized in the system. An Administrator must add your account before you can log in.`,
+          };
+        }
+
+        const storedHash = credMap[found.id] || found.password_hash;
+        if (storedHash) {
+          if (!password) {
+            return { error: 'Please enter your password to sign in.' };
+          }
+          if (!(await verifyPasswordWeb(password, storedHash))) {
+            return {
+              error:
+                found.role === 'admin'
+                  ? 'Incorrect administrator password.'
+                  : 'Incorrect email or password.',
+            };
+          }
+        } else if (found.role === 'admin') {
+          if (!password || password !== 'admin123') {
+            return { error: 'Incorrect administrator password.' };
+          }
+        }
+
+        return {
+          data: sanitizeOfficerRow(
+            found,
+            found.permissions || permMap[found.id],
+            Boolean(storedHash)
+          ) as unknown as T,
         };
       }
       case 'memos': {
@@ -403,8 +640,14 @@ async function directPut<T>(endpoint: string, body: any): Promise<{ data?: T; er
   try {
     switch (resource) {
       case 'officers': {
-        const payload = pickColumns(body || {}, OFFICER_COLUMNS);
-        const { permissions, ...corePayload } = payload;
+        const rawPassword = typeof body?.password === 'string' ? body.password.trim() : '';
+        const passwordHash = rawPassword ? await hashPasswordWeb(rawPassword) : undefined;
+
+        const payload = pickColumns(
+          { ...(body || {}), ...(passwordHash ? { password_hash: passwordHash } : {}) },
+          OFFICER_COLUMNS
+        );
+        const { permissions, password_hash: _ph, ...corePayload } = payload;
         let saved: any = null;
 
         if (Object.keys(payload).length > 0) {
@@ -426,7 +669,17 @@ async function directPut<T>(endpoint: string, body: any): Promise<{ data?: T; er
         if (permissions !== undefined) {
           await saveOfficerPermissionsToMeta(id, permissions);
         }
-        return { data: { ...saved, permissions: saved.permissions || permissions } as T };
+        if (passwordHash) {
+          await saveOfficerCredentialToMeta(id, passwordHash);
+        }
+        const credMap = passwordHash ? {} : await getOfficerCredentialsMap();
+        return {
+          data: sanitizeOfficerRow(
+            saved,
+            saved.permissions || permissions,
+            Boolean(passwordHash || saved.password_hash || credMap[id])
+          ) as T,
+        };
       }
       case 'memos': {
         const updateData = pickColumns(body || {}, MEMO_COLUMNS);
@@ -489,7 +742,10 @@ async function directDelete(endpoint: string): Promise<{ success?: boolean; erro
       case 'officers': {
         const { error } = await supabase.from('officers').delete().eq('id', id);
         if (error) return { error: error.message };
-        await deleteOfficerPermissionsFromMeta(id);
+        await Promise.all([
+          deleteOfficerPermissionsFromMeta(id),
+          deleteOfficerCredentialFromMeta(id),
+        ]);
         return { success: true };
       }
       case 'memos': {

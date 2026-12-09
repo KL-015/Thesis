@@ -7,8 +7,10 @@ import {
   Shield,
   User,
   Mail,
+  Lock,
+  Eye,
+  EyeOff,
   ArrowRight,
-  Sparkles,
 } from 'lucide-react';
 
 interface LoginModalProps {
@@ -21,13 +23,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
 
   const [activeTab, setActiveTab] = useState<'officer' | 'admin'>('officer');
   const [officerEmail, setOfficerEmail] = useState('');
+  const [officerPassword, setOfficerPassword] = useState('');
+  const [showOfficerPassword, setShowOfficerPassword] = useState(false);
   const [adminUsername, setAdminUsername] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const handleOfficerSubmit = (e: React.FormEvent) => {
+  const handleOfficerSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -37,20 +43,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
       return;
     }
 
-    const res = login(cleanEmail);
+    setIsSubmitting(true);
+    const res = await login(cleanEmail, officerPassword.trim());
+    setIsSubmitting(false);
+
     if (res.success) {
       onClose();
       setOfficerEmail('');
+      setOfficerPassword('');
+      setShowOfficerPassword(false);
       setError(null);
     } else {
       setError(
         res.error ||
-          `Access Denied: The email "${cleanEmail}" is not recognized or not added as a user by an Admin.`
+          `Access Denied: Unable to sign in as "${cleanEmail}". Please verify your email and password.`
       );
     }
   };
 
-  const handleAdminSubmit = (e: React.FormEvent) => {
+  const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -59,9 +70,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
       return;
     }
 
-    const res = login(adminUsername.trim(), adminPassword.trim());
+    setIsSubmitting(true);
+    const res = await login(adminUsername.trim(), adminPassword.trim());
+    setIsSubmitting(false);
+
     if (res.success) {
       onClose();
+      setAdminPassword('');
+      setShowAdminPassword(false);
       setError(null);
     } else {
       setError(res.error || 'Invalid administrator username or password.');
@@ -86,11 +102,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
           </div>
           <h2 className="text-xl font-bold text-white tracking-tight">System Login</h2>
           <p className="text-xs text-white/60 mt-1">
-            Sign in as an Officer using registered email, or Administrator using credentials.
+            Sign in as an Officer using registered email &amp; password, or Administrator using credentials.
           </p>
         </div>
 
-        {/* Tabs: Officer (Email Only) vs Administrator */}
+        {/* Tabs: Officer vs Administrator */}
         <div className="flex p-1 bg-black/30 backdrop-blur-md rounded-2xl mb-5 border border-white/15">
           <button
             type="button"
@@ -105,7 +121,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
             }`}
           >
             <User className="w-3.5 h-3.5" />
-            <span>Officer (Email)</span>
+            <span>Officer Sign In</span>
           </button>
           <button
             type="button"
@@ -132,7 +148,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
           </div>
         )}
 
-        {/* TAB 1: Officer Email Sign In */}
+        {/* TAB 1: Officer Sign In */}
         {activeTab === 'officer' && (
           <form onSubmit={handleOfficerSubmit} className="space-y-4 text-xs">
             <div>
@@ -150,17 +166,43 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                   className="w-full pl-10 pr-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-white/80 font-semibold mb-1.5">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-white/40 absolute left-3.5 top-3" />
+                <input
+                  type={showOfficerPassword ? 'text' : 'password'}
+                  value={officerPassword}
+                  onChange={(e) => setOfficerPassword(e.target.value)}
+                  placeholder="Enter your officer password"
+                  autoComplete="current-password"
+                  className="w-full pl-10 pr-10 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowOfficerPassword((prev) => !prev)}
+                  className="absolute right-3 top-2.5 text-white/50 hover:text-white p-0.5 cursor-pointer"
+                  aria-label={showOfficerPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showOfficerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
               <p className="text-[11px] text-white/60 mt-1.5">
-                Enter your registered officer email address. If not recognized, access is denied until an Admin registers your account.
+                Enter the email and password assigned to your account by an Administrator.
               </p>
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-full transition-all duration-200 flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer"
+              disabled={isSubmitting}
+              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs rounded-full transition-all duration-200 flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer"
             >
-              <Mail className="w-3.5 h-3.5" />
-              <span>Sign In with Email</span>
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{isSubmitting ? 'Verifying...' : 'Sign In'}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </form>
@@ -185,22 +227,34 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
 
             <div>
               <label className="block text-white/80 font-semibold mb-1.5">Password</label>
-              <input
-                type="password"
-                required
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                placeholder="Enter admin password"
-                className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
-              />
+              <div className="relative">
+                <input
+                  type={showAdminPassword ? 'text' : 'password'}
+                  required
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Enter admin password"
+                  autoComplete="current-password"
+                  className="w-full pl-4 pr-10 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminPassword((prev) => !prev)}
+                  className="absolute right-3 top-2.5 text-white/50 hover:text-white p-0.5 cursor-pointer"
+                  aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <button
               type="submit"
-              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-full transition-all duration-200 flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer"
+              disabled={isSubmitting}
+              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs rounded-full transition-all duration-200 flex items-center justify-center gap-2 shadow-[0_4px_16px_rgba(37,99,235,0.4)] border border-blue-400/30 cursor-pointer"
             >
               <Shield className="w-3.5 h-3.5" />
-              <span>Sign In as Administrator</span>
+              <span>{isSubmitting ? 'Verifying...' : 'Sign In as Administrator'}</span>
             </button>
           </form>
         )}

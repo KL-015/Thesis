@@ -5,6 +5,9 @@ import {
   UserPlus,
   X,
   Mail,
+  Lock,
+  Eye,
+  EyeOff,
   ShieldCheck,
   ShieldAlert,
   CheckCircle2,
@@ -22,6 +25,8 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
 
   const [title, setTitle] = useState('Officer On Watch');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   
   // Granular function permissions state
@@ -81,6 +86,7 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
 
     const cleanTitle = title.trim();
     const cleanEmail = email.trim().toLowerCase();
+    const cleanPassword = password.trim();
 
     if (!cleanTitle) {
       setErrorMsg('Please enter a Title or Rank for the user.');
@@ -92,6 +98,11 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
       return;
     }
 
+    if (!cleanPassword || cleanPassword.length < 6) {
+      setErrorMsg('Please set a password (minimum 6 characters).');
+      return;
+    }
+
     const cleanFullName = fullName.trim() || cleanTitle;
     const username = cleanEmail.split('@')[0].replace(/[^a-z0-9_-]/g, '_');
 
@@ -99,6 +110,7 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
     const result = await createUserAccount({
       username,
       email: cleanEmail,
+      password: cleanPassword,
       title: cleanTitle,
       rank: cleanTitle,
       fullName: cleanFullName,
@@ -109,8 +121,10 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
     setIsSaving(false);
 
     if (result.success) {
-      setSuccessMsg(`Officer added successfully! Authorized permissions assigned.`);
+      setSuccessMsg(`Officer & password saved to Supabase! Authorized permissions assigned.`);
       setEmail('');
+      setPassword('');
+      setShowPassword(false);
       setFullName('');
       setTimeout(() => {
         onClose();
@@ -217,6 +231,38 @@ export const AddUserModal: React.FC<AddUserModalProps> = ({ isOpen, onClose }) =
                 </div>
                 <p className="text-[10px] text-white/50 mt-1">
                   Saved in Supabase database for officer email login.
+                </p>
+              </div>
+
+              {/* Password */}
+              <div>
+                <label className="block text-white/80 font-semibold mb-1.5 flex items-center justify-between">
+                  <span>Account Password *</span>
+                  <span className="text-[10px] text-blue-300 font-normal">Saved to Supabase</span>
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-white/40 absolute left-3.5 top-3" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Set login password (min. 6 characters)"
+                    autoComplete="new-password"
+                    className="w-full pl-10 pr-10 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 transition-all font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-3 top-2.5 text-white/50 hover:text-white p-0.5 cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[10px] text-white/50 mt-1">
+                  Encrypted &amp; saved in Supabase so the officer can sign in across devices.
                 </p>
               </div>
 

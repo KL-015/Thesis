@@ -57,7 +57,7 @@ interface FleetContextType {
   // Auth & Roles (null = Normal Cadet / Unauthenticated Viewer)
   currentUser: UserAccount | null;
   users: UserAccount[];
-  login: (identifier: string, password?: string) => { success: boolean; error?: string };
+  login: (identifier: string, password?: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   createUserAccount: (
     user: Omit<UserAccount, 'id' | 'createdAt'>
@@ -235,31 +235,35 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // User auth state: default null (Normal Cadet)
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
     const loaded = loadFromStorage<UserAccount | null>('current_user', null);
-    if (loaded && (loaded.role === 'admin' || loaded.fullName?.toUpperCase().includes('RODOLFO'))) {
+    if (!loaded) return null;
+    const { password: _pw, ...safeLoaded } = loaded;
+    if (safeLoaded.role === 'admin' || safeLoaded.fullName?.toUpperCase().includes('RODOLFO')) {
       return {
-        ...loaded,
+        ...safeLoaded,
         fullName: 'Administrator',
         title: 'Administrator',
         rank: 'Administrator',
       };
     }
-    return loaded;
+    return safeLoaded;
   });
 
   const [users, setUsers] = useState<UserAccount[]>(() => {
     const loaded = loadFromStorage<UserAccount[]>('users', INITIAL_USERS);
     const cleaned = loaded.filter((u) => u.role === 'admin' || !['usr-2', 'usr-3', 'usr-4'].includes(u.id));
     return cleaned.map((u) => {
+      const { password: _pw, ...safeU } = u;
       const match = INITIAL_USERS.find(
-        (init) => init.id === u.id || init.username.toLowerCase() === u.username.toLowerCase()
+        (init) => init.id === safeU.id || init.username.toLowerCase() === safeU.username.toLowerCase()
       );
-      const isNavarro = u.fullName?.toUpperCase().includes('RODOLFO') || u.role === 'admin';
+      const isNavarro = safeU.fullName?.toUpperCase().includes('RODOLFO') || safeU.role === 'admin';
       return {
-        ...u,
-        fullName: isNavarro ? 'Administrator' : u.fullName,
-        rank: isNavarro ? 'Administrator' : u.rank || u.title || 'Officer On Watch',
-        email: u.email || match?.email || `${u.username.toLowerCase()}@fleet.ops`,
-        title: isNavarro ? 'Administrator' : u.title || match?.title || u.rank || 'Officer On Watch',
+        ...safeU,
+        hasPassword: safeU.hasPassword ?? Boolean(match?.password),
+        fullName: isNavarro ? 'Administrator' : safeU.fullName,
+        rank: isNavarro ? 'Administrator' : safeU.rank || safeU.title || 'Officer On Watch',
+        email: safeU.email || match?.email || `${safeU.username.toLowerCase()}@fleet.ops`,
+        title: isNavarro ? 'Administrator' : safeU.title || match?.title || safeU.rank || 'Officer On Watch',
       };
     });
   });
@@ -373,13 +377,19 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 6000);
   };
 
-  // Sync state to local storage cache
+  // Sync state to local storage cache (never persist passwords locally)
   useEffect(() => {
-    saveToStorage('current_user', currentUser);
+    if (currentUser) {
+      const { password: _pw, ...safeUser } = currentUser;
+      saveToStorage('current_user', safeUser);
+    } else {
+      saveToStorage('current_user', null);
+    }
   }, [currentUser]);
 
   useEffect(() => {
-    saveToStorage('users', users);
+    const safeUsers = users.map(({ password: _pw, ...rest }) => rest);
+    saveToStorage('users', safeUsers);
   }, [users]);
 
   useEffect(() => {
@@ -513,19 +523,24 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             role: (row.role as UserRole) || 'fleet_officer',
             createdAt: row.created_at ? toISODateString(new Date(row.created_at)) : toISODateString(new Date()),
             isActive: row.is_active !== false,
+            hasPassword: Boolean(row.has_password),
             permissions: row.permissions || undefined,
           }));
 
           // Authoritative merge: always preserve built-in Admin fallback unless overridden by DB
           const map = new Map<string, UserAccount>();
           for (const initUser of INITIAL_USERS) {
-            const key = (initUser.email || initUser.username).toLowerCase();
-            map.set(key, initUser);
+            const { password: _pw, ...safeInit } = initUser;
+            const key = (safeInit.email || safeInit.username).toLowerCase();
+            map.set(key, { ...safeInit, hasPassword: Boolean(initUser.password) });
           }
           for (const o of loaded) {
             const key = (o.email || o.username).toLowerCase();
             const existing = map.get(key);
-            map.set(key, existing?.password ? { ...o, password: existing.password } : o);
+            map.set(key, {
+              ...o,
+              hasPassword: o.hasPassword || existing?.hasPassword,
+            });
           }
           const nextUsers = Array.from(map.values());
           setIfChanged(setUsers, nextUsers);
@@ -541,8 +556,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (!matched || !matched.isActive) {
               return prevCurrent.role === 'admin' ? prevCurrent : null;
             }
-            const merged = { ...matched, password: prevCurrent.password || matched.password };
-            return JSON.stringify(prevCurrent) === JSON.stringify(merged) ? prevCurrent : merged;
+            const { password: _pw, ...safeMatched } = matched;
+            return JSON.stringify(prevCurrent) === JSON.stringify(safeMatched) ? prevCurrent : safeMatched;
           });
         }
       } catch (err) {
@@ -843,41 +858,52 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [unreadTabs]
   );
 
-  // Login handler
-  const login = (
+  // Login handler (verifies credentials against Supabase via /api/auth/verify or direct Supabase fallback)
+  const login = async (
     identifier: string,
     password?: string
-  ): { success: boolean; error?: string } => {
+  ): Promise<{ success: boolean; error?: string }> => {
     const clean = identifier.trim().toLowerCase();
     if (!clean) {
       return { success: false, error: 'Please enter your email or username.' };
     }
 
-    const found = users.find(
-      (u) =>
-        (u.email?.trim().toLowerCase() === clean || u.username.trim().toLowerCase() === clean) &&
-        u.isActive
-    );
+    const res = await apiPost<any>('auth/verify', {
+      identifier: identifier.trim(),
+      password: typeof password === 'string' ? password.trim() : '',
+    });
 
-    if (!found) {
-      return {
-        success: false,
-        error: `Access Denied: The email "${identifier.trim()}" is not recognized in the system. An Administrator must add your account before you can log in.`,
+    if (res.data) {
+      const row = res.data;
+      const loggedInUser: UserAccount = {
+        id: row.id || `usr-${row.email}`,
+        username: row.username || (row.email ? row.email.split('@')[0] : `user_${Date.now()}`),
+        email: row.email,
+        title: row.title || row.rank || (row.role === 'admin' ? 'Administrator' : 'Officer On Watch'),
+        rank: row.rank || row.title || (row.role === 'admin' ? 'Administrator' : 'Officer On Watch'),
+        fullName: row.full_name || row.title || (row.role === 'admin' ? 'Administrator' : 'Fleet Officer'),
+        role: (row.role as UserRole) || 'fleet_officer',
+        createdAt: row.created_at ? toISODateString(new Date(row.created_at)) : toISODateString(new Date()),
+        isActive: row.is_active !== false,
+        hasPassword: Boolean(row.has_password),
+        permissions: row.permissions || undefined,
       };
+      setCurrentUser(loggedInUser);
+      setUsers((prev) => {
+        const exists = prev.some((u) => u.id === loggedInUser.id);
+        return exists
+          ? prev.map((u) => (u.id === loggedInUser.id ? loggedInUser : u))
+          : [...prev, loggedInUser];
+      });
+      return { success: true };
     }
 
-    if (found.role === 'admin') {
-      if (password && password.trim() && found.password && found.password !== password.trim()) {
-        return { success: false, error: 'Incorrect administrator password.' };
-      }
-    } else {
-      if (password && password.trim() && found.password && found.password !== password.trim()) {
-        return { success: false, error: 'Incorrect password.' };
-      }
-    }
-
-    setCurrentUser(found);
-    return { success: true };
+    return {
+      success: false,
+      error:
+        res.error ||
+        `Access Denied: Unable to verify credentials for "${identifier.trim()}".`,
+    };
   };
 
   const logout = () => {
@@ -913,12 +939,18 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { success: false, error: `Username "${cleanUsername}" is already taken.` };
     }
 
+    const cleanPassword = typeof user.password === 'string' ? user.password.trim() : '';
+    if (!cleanPassword || cleanPassword.length < 6) {
+      return { success: false, error: 'Password is required (minimum 6 characters).' };
+    }
+
     const title = user.title?.trim() || user.rank?.trim() || 'Officer On Watch';
     const fullName = user.fullName?.trim() || title;
     const nowIso = new Date().toISOString();
 
+    const { password: _pw, ...userWithoutPassword } = user;
     const newUser: UserAccount = {
-      ...user,
+      ...userWithoutPassword,
       id: `usr-${Date.now()}`,
       username: cleanUsername,
       email: cleanEmail,
@@ -928,6 +960,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       role: user.role || 'fleet_officer',
       createdAt: toISODateString(new Date()),
       isActive: true,
+      hasPassword: true,
     };
 
     mutationEpochRef.current += 1;
@@ -945,6 +978,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         is_active: true,
         created_at: nowIso,
         permissions: newUser.permissions,
+        password: cleanPassword,
       });
 
       if (res.error) {
@@ -954,7 +988,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       recordTabUpdate(['accounts']);
-      showSyncNotification('✓ Officer account saved & synced to Database!');
+      showSyncNotification('✓ Officer account & password saved to Supabase!');
       return { success: true, supabaseSaved: true };
     } catch (err: any) {
       const msg = err?.message || 'Failed to save officer';
@@ -971,19 +1005,27 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const previousCurrentUser = currentUser;
     const mergedUser = users.find((u) => u.id === id);
 
-    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...partial } : u)));
+    const cleanPassword = typeof partial.password === 'string' ? partial.password.trim() : '';
+    const { password: _pw, ...safePartial } = partial;
+    const statePartial: Partial<UserAccount> = {
+      ...safePartial,
+      ...(cleanPassword ? { hasPassword: true } : {}),
+    };
+
+    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...statePartial } : u)));
     if (currentUser?.id === id) {
-      setCurrentUser((prev) => (prev ? { ...prev, ...partial } : null));
+      setCurrentUser((prev) => (prev ? { ...prev, ...statePartial } : null));
     }
 
     try {
       const updateData: Record<string, any> = {};
-      if (partial.title !== undefined) updateData.title = partial.title;
-      if (partial.email !== undefined) updateData.email = partial.email;
-      if (partial.fullName !== undefined) updateData.full_name = partial.fullName;
-      if (partial.role !== undefined) updateData.role = partial.role;
-      if (partial.permissions !== undefined) updateData.permissions = partial.permissions;
-      if (partial.isActive !== undefined) updateData.is_active = partial.isActive;
+      if (safePartial.title !== undefined) updateData.title = safePartial.title;
+      if (safePartial.email !== undefined) updateData.email = safePartial.email;
+      if (safePartial.fullName !== undefined) updateData.full_name = safePartial.fullName;
+      if (safePartial.role !== undefined) updateData.role = safePartial.role;
+      if (safePartial.permissions !== undefined) updateData.permissions = safePartial.permissions;
+      if (safePartial.isActive !== undefined) updateData.is_active = safePartial.isActive;
+      if (cleanPassword) updateData.password = cleanPassword;
 
       if (Object.keys(updateData).length > 0) {
         const res = await apiPut(`officers/${id}`, updateData);
@@ -992,13 +1034,14 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (mergedUser && /not found/i.test(res.error)) {
             const createRes = await apiPost('officers', {
               id: mergedUser.id,
-              email: partial.email ?? mergedUser.email,
-              title: partial.title ?? mergedUser.title,
-              full_name: partial.fullName ?? mergedUser.fullName,
+              email: safePartial.email ?? mergedUser.email,
+              title: safePartial.title ?? mergedUser.title,
+              full_name: safePartial.fullName ?? mergedUser.fullName,
               username: mergedUser.username,
-              role: partial.role ?? mergedUser.role,
-              is_active: partial.isActive ?? mergedUser.isActive,
-              permissions: partial.permissions ?? mergedUser.permissions,
+              role: safePartial.role ?? mergedUser.role,
+              is_active: safePartial.isActive ?? mergedUser.isActive,
+              permissions: safePartial.permissions ?? mergedUser.permissions,
+              ...(cleanPassword ? { password: cleanPassword } : {}),
               created_at: new Date().toISOString(),
             });
             if (!createRes.error) {
