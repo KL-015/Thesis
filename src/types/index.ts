@@ -21,6 +21,8 @@ export interface UserAccount {
   role: UserRole;
   createdAt: string;
   isActive: boolean;
+  expiresAt?: string;
+  isTemporary?: boolean;
   permissions?: UserPermissions;
 }
 
@@ -92,6 +94,7 @@ export interface Announcement {
   postedByName: string;
   postedAt: string; // ISO or military time
   date: string; // YYYY-MM-DD
+  createdAt?: string; // ISO timestamp used for 24h auto-deletion
   category: string;
   targetAudience?: AnnouncementAudience;
 }

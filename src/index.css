@@ -150,6 +150,14 @@
   background: rgba(255, 255, 255, 0.4);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Universal Glassmorphism Adaptations for all Applet Views */
 .bg-white:not(button):not(input):not(span) {
   background-color: rgba(255, 255, 255, 0.12) !important;

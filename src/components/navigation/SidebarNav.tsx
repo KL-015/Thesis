@@ -22,7 +22,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = () => {
     activePage,
     setActivePage,
     unreadTabs,
-    isAdmin,
+    isFleetOfficerOrAdmin,
   } = useFleet();
 
   const navLinks = useMemo<
@@ -36,9 +36,9 @@ export const SidebarNav: React.FC<SidebarNavProps> = () => {
       { id: 'announcements', label: 'Announcements', icon: <Bell className="w-5 h-5" /> },
       { id: 'duties', label: 'Duties', icon: <Compass className="w-5 h-5" /> },
       { id: 'mustering', label: 'Mustering', icon: <Users className="w-5 h-5" /> },
-      ...(isAdmin ? [{ id: 'accounts' as AppPage, label: 'Accounts', icon: <Shield className="w-5 h-5" /> }] : []),
+      ...(isFleetOfficerOrAdmin ? [{ id: 'accounts' as AppPage, label: 'Accounts', icon: <Shield className="w-5 h-5" /> }] : []),
     ],
-    [isAdmin]
+    [isFleetOfficerOrAdmin]
   );
 
   const liquidItems = useMemo<LiquidNavItem[]>(

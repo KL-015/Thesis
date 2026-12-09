@@ -32,7 +32,31 @@ const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 const OFFICER_PERMISSIONS_META_KEY = 'officer_permissions';
 const OFFICER_CREDENTIALS_META_KEY = 'officer_credentials';
+const COOW_DAILY_META_KEY = 'coow_daily_pass';
+const COOW_DAILY_USER_ID = 'usr-coow-daily';
+const COOW_DAILY_TTL_MS = 24 * 60 * 60 * 1000;
+const ANNOUNCEMENT_TTL_MS = 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'fleetsync_session';
+const SENSITIVE_META_KEYS = new Set([OFFICER_CREDENTIALS_META_KEY, COOW_DAILY_META_KEY]);
+
+const COOW_DAILY_PERMISSIONS = {
+  canAddCalendarEvents: false,
+  canUploadMemos: false,
+  canPostAnnouncements: true,
+  canEditDuties: false,
+  canEditDailyActivities: true,
+  canConductMustering: false,
+};
+
+interface CoowDailyPass {
+  id: string;
+  username: string;
+  password: string;
+  createdAt: string;
+  expiresAt: string;
+}
 
 function hashPassword(password: string): string {
   const saltBytes = crypto.randomBytes(16);
@@ -170,13 +194,247 @@ async function deleteOfficerCredentialFromMeta(officerId: string): Promise<void>
   }
 }
 
-function sanitizeOfficerRow(row: any, permissions?: any, hasPassword?: boolean): Record<string, any> {
+function sanitizeOfficerRow(
+  row: any,
+  permissions?: any,
+  hasPassword?: boolean,
+  extra?: { expiresAt?: string }
+): Record<string, any> {
   const { password_hash: _ph, password: _pw, ...safeRow } = row || {};
+  const isTemp = safeRow.id === COOW_DAILY_USER_ID;
   return {
     ...safeRow,
-    permissions: safeRow.permissions || permissions || undefined,
+    ...(isTemp
+      ? {
+          username: 'coow_daily_hidden',
+          email: 'coow-daily@temporary.local',
+          is_temporary: true,
+          expires_at: extra?.expiresAt,
+        }
+      : {}),
+    permissions: isTemp ? COOW_DAILY_PERMISSIONS : safeRow.permissions || permissions || undefined,
     has_password: Boolean(hasPassword),
   };
+}
+
+function issueSessionToken(uid: string, role: string, ttlMs = COOW_DAILY_TTL_MS): string {
+  const payload = { uid, role, exp: Date.now() + ttlMs };
+  const bodyB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(bodyB64).digest('base64url');
+  return `${bodyB64}.${sig}`;
+}
+
+function verifySessionToken(token: string): { uid: string; role: string; exp: number } | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [bodyB64, sig] = parts;
+  if (!bodyB64 || !sig) return null;
+  try {
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(bodyB64).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) return null;
+    return { uid: String(parsed.uid || ''), role: String(parsed.role || ''), exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) out[k] = decodeURIComponent(v);
+    }
+  }
+  return out;
+}
+
+function getSessionFromRequest(req: express.Request): { uid: string; role: string; exp: number } | null {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = verifySessionToken(authHeader.slice(7).trim());
+    if (bearer) return bearer;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[SESSION_COOKIE_NAME]) {
+    return verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+  }
+  return null;
+}
+
+function verifyAdminRequest(req: express.Request): { uid: string; role: string; exp: number } | null {
+  const session = getSessionFromRequest(req);
+  if (!session || session.role !== 'admin') return null;
+  return session;
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string, ttlMs: number): void {
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const maxAge = Math.max(60, Math.floor(ttlMs / 1000));
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAge}`,
+    isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function generateCoowCredentials(): { username: string; password: string } {
+  const username = `coow-${crypto.randomBytes(3).toString('hex')}`;
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz';
+  let password = '';
+  for (let i = 0; i < 10; i++) {
+    password += charset[crypto.randomInt(0, charset.length)];
+  }
+  return { username, password };
+}
+
+async function getCoowDailyPass(): Promise<CoowDailyPass | null> {
+  try {
+    const { data, error } = await supabase
+      .from('board_meta')
+      .select('value')
+      .eq('key', COOW_DAILY_META_KEY)
+      .maybeSingle();
+    if (!error && data?.value && typeof data.value === 'object') {
+      const val = data.value as any;
+      if (val.username && val.password && val.expiresAt) {
+        return {
+          id: COOW_DAILY_USER_ID,
+          username: String(val.username),
+          password: String(val.password),
+          createdAt: String(val.createdAt || new Date().toISOString()),
+          expiresAt: String(val.expiresAt),
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Could not fetch coow_daily_pass from board_meta:', err);
+  }
+  return null;
+}
+
+async function createOrRotateCoowDailyPass(): Promise<CoowDailyPass> {
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + COOW_DAILY_TTL_MS).toISOString();
+  const { username, password } = generateCoowCredentials();
+  const passwordHash = hashPassword(password);
+
+  const pass: CoowDailyPass = {
+    id: COOW_DAILY_USER_ID,
+    username,
+    password,
+    createdAt,
+    expiresAt,
+  };
+
+  const fullRow = {
+    id: COOW_DAILY_USER_ID,
+    email: 'coow-daily@temporary.local',
+    title: 'COOW Daily',
+    full_name: 'COOW Daily',
+    username,
+    role: 'fleet_officer',
+    is_active: true,
+    permissions: COOW_DAILY_PERMISSIONS,
+    password_hash: passwordHash,
+    created_at: createdAt,
+  };
+  const { permissions: _p, password_hash: _ph, ...coreRow } = fullRow;
+
+  let upsertRes = await supabase.from('officers').upsert([fullRow], { onConflict: 'id' }).select();
+  if (upsertRes.error && /column|schema cache/i.test(upsertRes.error.message)) {
+    upsertRes = await supabase.from('officers').upsert([coreRow], { onConflict: 'id' }).select();
+  }
+  if (upsertRes.error) {
+    throw new Error(upsertRes.error.message);
+  }
+
+  await Promise.all([
+    saveOfficerPermissionsToMeta(COOW_DAILY_USER_ID, COOW_DAILY_PERMISSIONS),
+    saveOfficerCredentialToMeta(COOW_DAILY_USER_ID, passwordHash),
+    supabase.from('board_meta').upsert(
+      [{ key: COOW_DAILY_META_KEY, value: pass, updated_at: createdAt }],
+      { onConflict: 'key' }
+    ),
+  ]);
+
+  return pass;
+}
+
+function getAnnouncementCreatedMs(row: any): number {
+  const rawCreated = row?.created_at || row?.createdAt;
+  if (rawCreated) {
+    const parsed = Date.parse(String(rawCreated));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const idMatch = typeof row?.id === 'string' ? row.id.match(/^ann-(\d{13})$/) : null;
+  if (idMatch) {
+    const ts = Number(idMatch[1]);
+    if (Number.isFinite(ts)) return ts;
+  }
+  const dateStr = typeof row?.date === 'string' ? row.date : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const posted = String(row?.posted_at || row?.postedAt || '').replace(/[^0-9]/g, '');
+    const hh = posted.length >= 2 ? posted.slice(0, 2) : '00';
+    const mm = posted.length >= 4 ? posted.slice(2, 4) : '00';
+    const fallback = Date.parse(`${dateStr}T${hh}:${mm}:00`);
+    if (Number.isFinite(fallback)) return fallback;
+  }
+  return Date.now();
+}
+
+async function pruneExpiredAnnouncements(): Promise<{ data: any[]; error?: string }> {
+  const { data, error } = await supabase
+    .from('announcements')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) return { data: [], error: error.message };
+
+  const now = Date.now();
+  const active: any[] = [];
+  const expiredIds: string[] = [];
+
+  for (const row of data || []) {
+    const createdMs = getAnnouncementCreatedMs(row);
+    if (now - createdMs >= ANNOUNCEMENT_TTL_MS) {
+      if (row.id) expiredIds.push(row.id);
+    } else {
+      active.push(row);
+    }
+  }
+
+  if (expiredIds.length > 0) {
+    const { error: delErr } = await supabase.from('announcements').delete().in('id', expiredIds);
+    if (delErr) {
+      console.warn('Could not delete expired announcements:', delErr.message);
+    }
+  }
+
+  return { data: active };
 }
 
 function pickColumns(source: Record<string, any>, allowed: string[]): Record<string, any> {
@@ -280,15 +538,21 @@ const DAILY_ACTIVITY_COLUMNS = [
 // 1. OFFICERS
 app.get('/api/officers', async (req, res) => {
   try {
-    const [{ data, error }, permMap, credMap] = await Promise.all([
+    const [{ data, error }, permMap, credMap, coowPass] = await Promise.all([
       supabase.from('officers').select('*').order('created_at', { ascending: false }),
       getOfficerPermissionsMap(),
       getOfficerCredentialsMap(),
+      getCoowDailyPass(),
     ]);
     if (error) return res.status(400).json({ error: error.message });
 
     const enriched = (data || []).map((row: any) =>
-      sanitizeOfficerRow(row, permMap[row.id], Boolean(row.password_hash || credMap[row.id]))
+      sanitizeOfficerRow(
+        row,
+        permMap[row.id],
+        Boolean(row.password_hash || credMap[row.id]),
+        row.id === COOW_DAILY_USER_ID ? { expiresAt: coowPass?.expiresAt } : undefined
+      )
     );
     return res.json({ data: enriched });
   } catch (err: any) {
@@ -343,6 +607,11 @@ app.post('/api/officers', async (req, res) => {
 app.put('/api/officers/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    if (id === COOW_DAILY_USER_ID) {
+      return res.status(400).json({
+        error: 'COOW Daily is a temporary 24-hour account managed exclusively from the COOW Daily Access panel.',
+      });
+    }
     const rawPassword = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
     const passwordHash = rawPassword ? hashPassword(rawPassword) : undefined;
 
@@ -398,6 +667,9 @@ app.put('/api/officers/:id', async (req, res) => {
 app.delete('/api/officers/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    if (id === COOW_DAILY_USER_ID) {
+      return res.status(400).json({ error: 'COOW Daily temporary account cannot be deleted.' });
+    }
     const { error } = await supabase.from('officers').delete().eq('id', id);
     if (error) return res.status(400).json({ error: error.message });
     await Promise.all([deleteOfficerPermissionsFromMeta(id), deleteOfficerCredentialFromMeta(id)]);
@@ -407,7 +679,41 @@ app.delete('/api/officers/:id', async (req, res) => {
   }
 });
 
+// 1A. ACCOUNT-ONLY COOW DAILY TEMPORARY 24H CREDENTIALS (viewable by all authenticated accounts; generation Admin-only)
+app.get('/api/coow-daily', async (req, res) => {
+  try {
+    if (!getSessionFromRequest(req)) {
+      return res.status(401).json({ error: 'Account sign-in verification required.' });
+    }
+    let pass = await getCoowDailyPass();
+    if (!pass) {
+      pass = await createOrRotateCoowDailyPass();
+    }
+    const isExpired = Date.now() >= Date.parse(pass.expiresAt);
+    return res.json({ data: { ...pass, isExpired } });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load COOW Daily credentials' });
+  }
+});
+
+app.post('/api/coow-daily/generate', async (req, res) => {
+  try {
+    if (!verifyAdminRequest(req)) {
+      return res.status(401).json({ error: 'Administrator session verification required.' });
+    }
+    const pass = await createOrRotateCoowDailyPass();
+    return res.json({ data: { ...pass, isExpired: false } });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to generate COOW Daily credentials' });
+  }
+});
+
 // 1B. OFFICER & ADMIN CREDENTIAL VERIFICATION
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(req, res);
+  return res.json({ success: true });
+});
+
 app.post('/api/auth/verify', async (req, res) => {
   try {
     const identifier = String(req.body?.identifier || '').trim();
@@ -418,16 +724,66 @@ app.post('/api/auth/verify', async (req, res) => {
       return res.status(400).json({ error: 'Please enter your email or username.' });
     }
 
-    const [{ data, error }, permMap, credMap] = await Promise.all([
+    const [{ data, error }, permMap, credMap, coowPass] = await Promise.all([
       supabase.from('officers').select('*'),
       getOfficerPermissionsMap(),
       getOfficerCredentialsMap(),
+      getCoowDailyPass(),
     ]);
     if (error) return res.status(400).json({ error: error.message });
+
+    // Check COOW Daily 24h temporary account first
+    if (
+      coowPass &&
+      (clean === coowPass.username.trim().toLowerCase() || clean === 'coow_daily')
+    ) {
+      const expiresMs = Date.parse(coowPass.expiresAt);
+      if (!Number.isFinite(expiresMs) || Date.now() >= expiresMs) {
+        return res.status(401).json({
+          error:
+            'COOW Daily temporary credentials have expired (24-hour limit). Ask an Administrator to generate new credentials in Accounts.',
+        });
+      }
+      const coowHash = credMap[COOW_DAILY_USER_ID];
+      const passwordOk = coowHash
+        ? Boolean(password && verifyPassword(password, coowHash))
+        : Boolean(
+            password &&
+              password.length === coowPass.password.length &&
+              crypto.timingSafeEqual(Buffer.from(password), Buffer.from(coowPass.password))
+          );
+
+      if (!passwordOk) {
+        return res.status(401).json({ error: 'Incorrect COOW Daily temporary username or password.' });
+      }
+
+      const remainingMs = Math.max(60_000, expiresMs - Date.now());
+      const sessionToken = issueSessionToken(COOW_DAILY_USER_ID, 'fleet_officer', remainingMs);
+      setSessionCookie(req, res, sessionToken, remainingMs);
+
+      return res.json({
+        sessionToken,
+        data: {
+          id: COOW_DAILY_USER_ID,
+          username: 'coow_daily_hidden',
+          email: 'coow-daily@temporary.local',
+          title: 'COOW Daily',
+          full_name: 'COOW Daily',
+          role: 'fleet_officer',
+          is_active: true,
+          created_at: coowPass.createdAt,
+          expires_at: coowPass.expiresAt,
+          is_temporary: true,
+          has_password: true,
+          permissions: COOW_DAILY_PERMISSIONS,
+        },
+      });
+    }
 
     const rows = data || [];
     const found = rows.find(
       (row: any) =>
+        row.id !== COOW_DAILY_USER_ID &&
         row.is_active !== false &&
         (String(row.email || '').trim().toLowerCase() === clean ||
           String(row.username || '').trim().toLowerCase() === clean)
@@ -444,7 +800,10 @@ app.post('/api/auth/verify', async (req, res) => {
         } else if (password !== 'admin123') {
           return res.status(401).json({ error: 'Incorrect administrator password.' });
         }
+        const sessionToken = issueSessionToken('usr-1', 'admin', COOW_DAILY_TTL_MS);
+        setSessionCookie(req, res, sessionToken, COOW_DAILY_TTL_MS);
         return res.json({
+          sessionToken,
           data: {
             id: 'usr-1',
             username: 'admin',
@@ -460,7 +819,7 @@ app.post('/api/auth/verify', async (req, res) => {
       }
 
       return res.status(401).json({
-        error: `Access Denied: The email "${identifier}" is not recognized in the system. An Administrator must add your account before you can log in.`,
+        error: `Access Denied: "${identifier}" is not recognized in the system or your temporary pass has expired.`,
       });
     }
 
@@ -474,7 +833,7 @@ app.post('/api/auth/verify', async (req, res) => {
           error:
             found.role === 'admin'
               ? 'Incorrect administrator password.'
-              : 'Incorrect email or password.',
+              : 'Incorrect username/email or password.',
         });
       }
     } else if (found.role === 'admin') {
@@ -483,7 +842,11 @@ app.post('/api/auth/verify', async (req, res) => {
       }
     }
 
+    const sessionToken = issueSessionToken(found.id, found.role || 'fleet_officer', COOW_DAILY_TTL_MS);
+    setSessionCookie(req, res, sessionToken, COOW_DAILY_TTL_MS);
+
     return res.json({
+      sessionToken,
       data: sanitizeOfficerRow(found, found.permissions || permMap[found.id], Boolean(storedHash)),
     });
   } catch (err: any) {
@@ -591,14 +954,11 @@ app.delete('/api/events/:id', async (req, res) => {
   }
 });
 
-// 4. ANNOUNCEMENTS
+// 4. ANNOUNCEMENTS (auto-pruned after 24 hours across both general & mustering announcements)
 app.get('/api/announcements', async (req, res) => {
   try {
-    const { data, error } = await supabase
-      .from('announcements')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) return res.status(400).json({ error: error.message });
+    const { data, error } = await pruneExpiredAnnouncements();
+    if (error) return res.status(400).json({ error });
     return res.json({ data });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
@@ -607,7 +967,13 @@ app.get('/api/announcements', async (req, res) => {
 
 app.post('/api/announcements', async (req, res) => {
   try {
-    const item = pickColumns(req.body || {}, ANNOUNCEMENT_COLUMNS);
+    const item = pickColumns(
+      {
+        ...(req.body || {}),
+        created_at: req.body?.created_at || new Date().toISOString(),
+      },
+      ANNOUNCEMENT_COLUMNS
+    );
     const { data, error } = await supabase.from('announcements').insert([item]).select();
     if (error) return res.status(400).json({ error: error.message });
     return res.json({ data: data?.[0] });
@@ -784,7 +1150,8 @@ app.get('/api/board-meta', async (req, res) => {
   try {
     const { data, error } = await supabase.from('board_meta').select('*');
     if (error) return res.status(400).json({ error: error.message });
-    return res.json({ data });
+    const safeRows = (data || []).filter((row: any) => !SENSITIVE_META_KEYS.has(row.key));
+    return res.json({ data: safeRows });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Server error' });
   }
@@ -794,6 +1161,9 @@ app.post('/api/board-meta', async (req, res) => {
   try {
     const { key, value } = req.body;
     if (!key) return res.status(400).json({ error: 'key is required' });
+    if (SENSITIVE_META_KEYS.has(String(key))) {
+      return res.status(403).json({ error: 'Protected metadata key cannot be modified directly.' });
+    }
     const { data, error } = await supabase
       .from('board_meta')
       .upsert([{ key, value, updated_at: new Date().toISOString() }], { onConflict: 'key' })
@@ -865,6 +1235,10 @@ async function startServer() {
 
   httpServer.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`Server listening on port ${PORT}`);
+    pruneExpiredAnnouncements().catch(() => {});
+    setInterval(() => {
+      pruneExpiredAnnouncements().catch(() => {});
+    }, 15 * 60 * 1000);
   });
 }
 

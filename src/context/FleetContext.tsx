@@ -28,7 +28,7 @@ import {
   getCurrentMilitaryTime,
   militaryTimeToMinutes,
 } from '../utils/timeConflict';
-import { apiGet, apiPost, apiPut, apiDelete } from '../lib/supabase';
+import { apiGet, apiPost, apiPut, apiDelete, setApiSessionToken } from '../lib/supabase';
 
 export type AppPage =
   | 'dashboard'
@@ -216,6 +216,34 @@ export function selectActiveDuty(dutyRoster: DutyRosterItem[]): DutyRosterItem {
   );
 }
 
+const ANNOUNCEMENT_TTL_MS = 24 * 60 * 60 * 1000;
+
+function getAnnouncementCreatedMsClient(a: Partial<Announcement> & { created_at?: string; posted_at?: string }): number {
+  const rawCreated = a.createdAt || a.created_at;
+  if (rawCreated) {
+    const parsed = Date.parse(String(rawCreated));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const idMatch = typeof a.id === 'string' ? a.id.match(/^ann-(\d{13})$/) : null;
+  if (idMatch) {
+    const ts = Number(idMatch[1]);
+    if (Number.isFinite(ts)) return ts;
+  }
+  const dateStr = typeof a.date === 'string' ? a.date : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const posted = String(a.postedAt || a.posted_at || '').replace(/[^0-9]/g, '');
+    const hh = posted.length >= 2 ? posted.slice(0, 2) : '00';
+    const mm = posted.length >= 4 ? posted.slice(2, 4) : '00';
+    const fallback = Date.parse(`${dateStr}T${hh}:${mm}:00`);
+    if (Number.isFinite(fallback)) return fallback;
+  }
+  return Date.now();
+}
+
+function isAnnouncementActive(a: Announcement): boolean {
+  return Date.now() - getAnnouncementCreatedMsClient(a) < ANNOUNCEMENT_TTL_MS;
+}
+
 export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activePage, setActivePageState] = useState<AppPage>('dashboard');
   const mutationEpochRef = useRef(0);
@@ -236,6 +264,9 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
     const loaded = loadFromStorage<UserAccount | null>('current_user', null);
     if (!loaded) return null;
+    if (loaded.expiresAt && Date.now() >= Date.parse(loaded.expiresAt)) {
+      return null;
+    }
     const { password: _pw, ...safeLoaded } = loaded;
     if (safeLoaded.role === 'admin' || safeLoaded.fullName?.toUpperCase().includes('RODOLFO')) {
       return {
@@ -294,7 +325,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [announcements, setAnnouncements] = useState<Announcement[]>(() => {
     const loaded = loadFromStorage<Announcement[]>('announcements', getInitialAnnouncements());
-    return loaded.filter((a) => !a.id.startsWith('ann-0'));
+    return loaded.filter((a) => !a.id.startsWith('ann-0') && isAnnouncementActive(a));
   });
 
   const [musterList, setMusterList] = useState<MusterEntry[]>(() => {
@@ -448,7 +479,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     saveToStorage('strength_as_of', strengthAsOf);
   }, [strengthAsOf]);
 
-  // Automated midnight date rollover (runs on mount, visibility/focus, and 60s check)
+  // Automated midnight date rollover + 24h announcement expiration check
   useEffect(() => {
     const checkDateRollover = () => {
       const today = toISODateString(new Date());
@@ -456,6 +487,10 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (prev === today) return prev;
         resetMusterRoll();
         return today;
+      });
+      setAnnouncements((prev) => {
+        const filtered = prev.filter(isAnnouncementActive);
+        return filtered.length === prev.length ? prev : filtered;
       });
     };
     checkDateRollover();
@@ -468,6 +503,28 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.removeEventListener('visibilitychange', checkDateRollover);
     };
   }, []);
+
+  // Auto-logout temporary 24h COOW Daily session when its expiration timestamp passes
+  useEffect(() => {
+    if (!currentUser?.expiresAt) return;
+    const expiresMs = Date.parse(currentUser.expiresAt);
+    const checkExpiry = () => {
+      if (!Number.isFinite(expiresMs) || Date.now() >= expiresMs) {
+        setApiSessionToken(null);
+        setCurrentUser(null);
+        showSyncNotification('✗ COOW Daily 24-hour temporary session expired. Request new credentials from Admin.');
+      }
+    };
+    checkExpiry();
+    const timer = window.setInterval(checkExpiry, 30000);
+    window.addEventListener('focus', checkExpiry);
+    document.addEventListener('visibilitychange', checkExpiry);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkExpiry);
+      document.removeEventListener('visibilitychange', checkExpiry);
+    };
+  }, [currentUser?.expiresAt]);
 
   // Fetch authoritative data from server proxy API & poll every 5 seconds when visible
   useEffect(() => {
@@ -524,6 +581,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             createdAt: row.created_at ? toISODateString(new Date(row.created_at)) : toISODateString(new Date()),
             isActive: row.is_active !== false,
             hasPassword: Boolean(row.has_password),
+            expiresAt: row.expires_at || undefined,
+            isTemporary: Boolean(row.is_temporary || row.id === 'usr-coow-daily'),
             permissions: row.permissions || undefined,
           }));
 
@@ -545,9 +604,13 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const nextUsers = Array.from(map.values());
           setIfChanged(setUsers, nextUsers);
 
-          // Sync logged-in user if their DB record changed
+          // Sync logged-in user if their DB record changed or temporary pass expired/rotated
           setCurrentUser((prevCurrent) => {
             if (!prevCurrent) return null;
+            if (prevCurrent.expiresAt && Date.now() >= Date.parse(prevCurrent.expiresAt)) {
+              setApiSessionToken(null);
+              return null;
+            }
             const matched = nextUsers.find(
               (u) =>
                 u.id === prevCurrent.id ||
@@ -555,6 +618,20 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             );
             if (!matched || !matched.isActive) {
               return prevCurrent.role === 'admin' ? prevCurrent : null;
+            }
+            if (matched.isTemporary || matched.id === 'usr-coow-daily') {
+              if (matched.expiresAt && Date.now() >= Date.parse(matched.expiresAt)) {
+                setApiSessionToken(null);
+                return null;
+              }
+              if (
+                prevCurrent.expiresAt &&
+                matched.expiresAt &&
+                prevCurrent.expiresAt !== matched.expiresAt
+              ) {
+                setApiSessionToken(null);
+                return null;
+              }
             }
             const { password: _pw, ...safeMatched } = matched;
             return JSON.stringify(prevCurrent) === JSON.stringify(safeMatched) ? prevCurrent : safeMatched;
@@ -592,18 +669,21 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       try {
         const { data, error } = await apiGet<any[]>('announcements');
         if (!error && Array.isArray(data) && isMounted && mutationEpochRef.current === startEpoch) {
-          const loaded: Announcement[] = data.map((row: any) => ({
-            id: row.id,
-            title: row.title,
-            content: row.content,
-            priority: (row.priority as 'ROUTINE' | 'IMPORTANT' | 'CRITICAL') || (row.is_critical ? 'CRITICAL' : 'ROUTINE'),
-            category: row.category || 'ROUTINE',
-            targetAudience: (row.target_audience as any) || row.targetAudience || 'Fleet',
-            date: row.date,
-            postedAt: row.posted_at || '0800H',
-            postedBy: row.posted_by || 'usr-anon',
-            postedByName: row.posted_by_name || 'Fleet Duty Officer',
-          }));
+          const loaded: Announcement[] = data
+            .map((row: any) => ({
+              id: row.id,
+              title: row.title,
+              content: row.content,
+              priority: (row.priority as 'ROUTINE' | 'IMPORTANT' | 'CRITICAL') || (row.is_critical ? 'CRITICAL' : 'ROUTINE'),
+              category: row.category || 'ROUTINE',
+              targetAudience: (row.target_audience as any) || row.targetAudience || 'Fleet',
+              date: row.date,
+              createdAt: row.created_at || undefined,
+              postedAt: row.posted_at || '0800H',
+              postedBy: row.posted_by || 'usr-anon',
+              postedByName: row.posted_by_name || 'Fleet Duty Officer',
+            }))
+            .filter(isAnnouncementActive);
           setIfChanged(setAnnouncements, loaded);
         }
       } catch (err) {
@@ -874,6 +954,9 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     if (res.data) {
+      if (res.sessionToken) {
+        setApiSessionToken(res.sessionToken);
+      }
       const row = res.data;
       const loggedInUser: UserAccount = {
         id: row.id || `usr-${row.email}`,
@@ -886,6 +969,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: row.created_at ? toISODateString(new Date(row.created_at)) : toISODateString(new Date()),
         isActive: row.is_active !== false,
         hasPassword: Boolean(row.has_password),
+        expiresAt: row.expires_at || undefined,
+        isTemporary: Boolean(row.is_temporary || row.id === 'usr-coow-daily'),
         permissions: row.permissions || undefined,
       };
       setCurrentUser(loggedInUser);
@@ -907,6 +992,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const logout = () => {
+    setApiSessionToken(null);
+    apiPost('auth/logout', {}).catch(() => {});
     setCurrentUser(null);
     if (activePage === 'accounts') {
       setActivePage('dashboard');
@@ -1149,8 +1236,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: toISODateString(new Date()),
       hasCalendarConflict: conflictResult.hasCalendarConflict,
       conflictingEventNames: conflictResult.calendarConflicts.map((c) => `${c.name} (${c.startTime}–${c.endTime})`),
-      hasDailyActivityOverlap: conflictResult.hasDailyConflict,
-      overlappingActivityNames: conflictResult.dailyConflicts.map((d) => `${d.name} (${d.startTime}–${d.endTime})`),
+      hasDailyActivityOverlap: false,
+      overlappingActivityNames: [],
     };
 
     mutationEpochRef.current += 1;
@@ -1211,8 +1298,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             ...updated,
             hasCalendarConflict: conflictResult.hasCalendarConflict,
             conflictingEventNames: conflictResult.calendarConflicts.map((c) => `${c.name} (${c.startTime}–${c.endTime})`),
-            hasDailyActivityOverlap: conflictResult.hasDailyConflict,
-            overlappingActivityNames: conflictResult.dailyConflicts.map((d) => `${d.name} (${d.startTime}–${d.endTime})`),
+            hasDailyActivityOverlap: false,
+            overlappingActivityNames: [],
           };
         }
         return e;
@@ -1711,18 +1798,21 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Announcements
+  // Announcements (24h auto-expiring for both Announcements & Mustering Announcements)
   const addAnnouncement = async (
     item: Omit<Announcement, 'id' | 'postedAt' | 'date' | 'postedBy' | 'postedByName'>
   ) => {
     if (!canPostAnnouncements) return;
     mutationEpochRef.current += 1;
-    const today = toISODateString(new Date());
+    const now = new Date();
+    const today = toISODateString(now);
+    const nowIso = now.toISOString();
     const newAnnouncement: Announcement = {
       ...item,
       id: `ann-${Date.now()}`,
-      postedAt: getCurrentMilitaryTime(),
+      postedAt: getCurrentMilitaryTime(now),
       date: today,
+      createdAt: nowIso,
       postedBy: currentUser?.id || 'usr-anon',
       postedByName: currentUser?.fullName || 'Fleet Duty Officer',
       targetAudience: item.targetAudience || 'Fleet',
@@ -1741,6 +1831,7 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         posted_by: newAnnouncement.postedBy,
         posted_by_name: newAnnouncement.postedByName,
         priority: newAnnouncement.priority || 'ROUTINE',
+        created_at: nowIso,
       });
       if (res.error) {
         console.error('Announcements insert error:', res.error);

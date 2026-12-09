@@ -55,7 +55,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onOpenLogin, onOpenAddUser }) =>
     { id: 'announcements', label: 'Announcements', icon: <Bell className="w-3.5 h-3.5" /> },
     { id: 'duties', label: 'Duties', icon: <Compass className="w-3.5 h-3.5" /> },
     { id: 'mustering', label: 'Mustering', icon: <Users className="w-3.5 h-3.5" /> },
-    ...(isAdmin ? [{ id: 'accounts' as AppPage, label: 'Accounts', icon: <Shield className="w-3.5 h-3.5" />, adminOnly: true }] : []),
+    ...(currentUser ? [{ id: 'accounts' as AppPage, label: 'Accounts', icon: <Shield className="w-3.5 h-3.5" /> }] : []),
   ];
 
   const handleNavClick = (page: AppPage) => {

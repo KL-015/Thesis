@@ -62,21 +62,25 @@ export function formatMilitaryRange(start: string, end: string): string {
  * Checks if two time intervals [startA, endA) and [startB, endB) overlap.
  */
 export function doIntervalsOverlap(startA: number, endA: number, startB: number, endB: number): boolean {
-  // If end is equal to or before start (e.g. crossing midnight or zero duration)
-  if (endA <= startA) {
-    endA += 1440; // wrap into next day minutes
+  // Handle explicit overnight ranges (end strictly before start); treat zero-duration as 1 minute
+  if (endA < startA) {
+    endA += 1440;
+  } else if (endA === startA) {
+    endA = startA + 1;
   }
-  if (endB <= startB) {
+
+  if (endB < startB) {
     endB += 1440;
+  } else if (endB === startB) {
+    endB = startB + 1;
   }
-  
+
   return Math.max(startA, startB) < Math.min(endA, endB);
 }
 
 /**
- * Evaluates a candidate Fleet Event against:
- * 1. Existing Fleet Calendar events on the same date (Calendar Conflict -> ALARM)
- * 2. QD Daily Activities (Daily Overlap -> WARNING)
+ * Evaluates a candidate Fleet Event strictly against existing Fleet Calendar
+ * schedules on the same date (Daily Activities are separate and do not conflict).
  */
 export function evaluateEventConflicts(
   target: {
@@ -86,35 +90,27 @@ export function evaluateEventConflicts(
     endTime: string;
   },
   allEvents: FleetEvent[],
-  dailyActivities: DailyActivity[]
+  _dailyActivities: DailyActivity[] = []
 ): ConflictDetectionResult {
   const targetStart = militaryTimeToMinutes(target.startTime);
   const targetEnd = militaryTimeToMinutes(target.endTime);
-  
-  // 1. Calendar-to-Calendar Check (on same date)
+
+  // Calendar-to-Calendar Check (on same date)
   const calendarConflicts = allEvents.filter((event) => {
     if (target.id && event.id === target.id) return false;
     if (event.date !== target.date) return false;
-    
+
     const evStart = militaryTimeToMinutes(event.startTime);
     const evEnd = militaryTimeToMinutes(event.endTime);
-    
+
     return doIntervalsOverlap(targetStart, targetEnd, evStart, evEnd);
   });
-  
-  // 2. Calendar-to-Daily Activity Check (QD routines active for the day)
-  const dailyConflicts = dailyActivities.filter((activity) => {
-    const actStart = militaryTimeToMinutes(activity.startTime);
-    const actEnd = militaryTimeToMinutes(activity.endTime);
-    
-    return doIntervalsOverlap(targetStart, targetEnd, actStart, actEnd);
-  });
-  
+
   return {
     hasCalendarConflict: calendarConflicts.length > 0,
     calendarConflicts,
-    hasDailyConflict: dailyConflicts.length > 0,
-    dailyConflicts,
+    hasDailyConflict: false,
+    dailyConflicts: [],
   };
 }
 

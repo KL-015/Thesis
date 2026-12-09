@@ -39,7 +39,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
 
     const cleanEmail = officerEmail.trim();
     if (!cleanEmail) {
-      setError('Please enter your officer email address.');
+      setError('Please enter your officer email or temporary username.');
       return;
     }
 
@@ -56,7 +56,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
     } else {
       setError(
         res.error ||
-          `Access Denied: Unable to sign in as "${cleanEmail}". Please verify your email and password.`
+          `Access Denied: Unable to sign in as "${cleanEmail}". Please verify your credentials.`
       );
     }
   };
@@ -102,7 +102,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
           </div>
           <h2 className="text-xl font-bold text-white tracking-tight">System Login</h2>
           <p className="text-xs text-white/60 mt-1">
-            Sign in as an Officer using registered email &amp; password, or Administrator using credentials.
+            Sign in as an Officer / COOW Daily using your credentials, or Administrator.
           </p>
         </div>
 
@@ -153,16 +153,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
           <form onSubmit={handleOfficerSubmit} className="space-y-4 text-xs">
             <div>
               <label className="block text-white/80 font-semibold mb-1.5">
-                Officer Email Address
+                Email Address or Username
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-white/40 absolute left-3.5 top-3" />
                 <input
-                  type="email"
+                  type="text"
                   required
                   value={officerEmail}
                   onChange={(e) => setOfficerEmail(e.target.value)}
-                  placeholder="e.g. officer@fleet.ops"
+                  placeholder="e.g. officer@fleet.ops or coow-xxxxxx"
+                  autoComplete="username"
                   className="w-full pl-10 pr-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
                 />
               </div>
@@ -178,7 +179,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                   type={showOfficerPassword ? 'text' : 'password'}
                   value={officerPassword}
                   onChange={(e) => setOfficerPassword(e.target.value)}
-                  placeholder="Enter your officer password"
+                  placeholder="Enter your password"
                   autoComplete="current-password"
                   className="w-full pl-10 pr-10 py-2.5 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 text-xs focus:outline-none focus:border-blue-400 focus:bg-white/15 font-mono transition-all"
                 />
@@ -192,7 +193,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
                 </button>
               </div>
               <p className="text-[11px] text-white/60 mt-1.5">
-                Enter the email and password assigned to your account by an Administrator.
+                Enter your officer email or COOW Daily temporary 24-hour username and password.
               </p>
             </div>
 

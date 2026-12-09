@@ -10,8 +10,31 @@ const SUPABASE_ANON_KEY =
   import.meta.env?.VITE_SUPABASE_ANON_KEY ||
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inp0cXd5dXRxc3VzbGtwc210Ymt0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIzMTQ4ODUsImV4cCI6MjEwNzg5MDg4NX0.wjVFJvj4SEEcjSR27HhknxV34gQ1DA-tWGNwlsxFya8';
 
+const SESSION_TOKEN_STORAGE_KEY = 'mmma_fleetsync_session_token';
 let directClient: SupabaseClient | null = null;
 let useDirectSupabase = false;
+let apiSessionToken: string | null = (() => {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+})();
+
+export function setApiSessionToken(token: string | null): void {
+  apiSessionToken = token && typeof token === 'string' ? token : null;
+  try {
+    if (typeof window !== 'undefined') {
+      if (apiSessionToken) {
+        window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, apiSessionToken);
+      } else {
+        window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getDirectClient(): SupabaseClient {
   if (!directClient) {
@@ -22,7 +45,29 @@ function getDirectClient(): SupabaseClient {
 
 const OFFICER_PERMISSIONS_META_KEY = 'officer_permissions';
 const OFFICER_CREDENTIALS_META_KEY = 'officer_credentials';
+const COOW_DAILY_META_KEY = 'coow_daily_pass';
+const COOW_DAILY_USER_ID = 'usr-coow-daily';
+const COOW_DAILY_TTL_MS = 24 * 60 * 60 * 1000;
+const ANNOUNCEMENT_TTL_MS = 24 * 60 * 60 * 1000;
 const PBKDF2_ITERATIONS = 100000;
+const SENSITIVE_META_KEYS = new Set([OFFICER_CREDENTIALS_META_KEY, COOW_DAILY_META_KEY]);
+
+const COOW_DAILY_PERMISSIONS = {
+  canAddCalendarEvents: false,
+  canUploadMemos: false,
+  canPostAnnouncements: true,
+  canEditDuties: false,
+  canEditDailyActivities: true,
+  canConductMustering: false,
+};
+
+interface CoowDailyPass {
+  id: string;
+  username: string;
+  password: string;
+  createdAt: string;
+  expiresAt: string;
+}
 
 const OFFICER_COLUMNS = [
   'id',
@@ -315,32 +360,173 @@ async function deleteOfficerCredentialFromMeta(officerId: string): Promise<void>
   }
 }
 
-function sanitizeOfficerRow(row: any, permissions?: any, hasPassword?: boolean): Record<string, any> {
+function sanitizeOfficerRow(
+  row: any,
+  permissions?: any,
+  hasPassword?: boolean,
+  extra?: { expiresAt?: string }
+): Record<string, any> {
   const { password_hash: _ph, password: _pw, ...safeRow } = row || {};
+  const isTemp = safeRow.id === COOW_DAILY_USER_ID;
   return {
     ...safeRow,
-    permissions: safeRow.permissions || permissions || undefined,
+    ...(isTemp
+      ? {
+          username: 'coow_daily_hidden',
+          email: 'coow-daily@temporary.local',
+          is_temporary: true,
+          expires_at: extra?.expiresAt,
+        }
+      : {}),
+    permissions: isTemp ? COOW_DAILY_PERMISSIONS : safeRow.permissions || permissions || undefined,
     has_password: Boolean(hasPassword),
   };
 }
 
-async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: string }> {
+function generateCoowCredentialsWeb(): { username: string; password: string } {
+  const usernameBytes = new Uint8Array(3);
+  crypto.getRandomValues(usernameBytes);
+  const username = `coow-${bytesToHex(usernameBytes)}`;
+
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz';
+  const pwBytes = new Uint8Array(10);
+  crypto.getRandomValues(pwBytes);
+  let password = '';
+  for (let i = 0; i < pwBytes.length; i++) {
+    password += charset[pwBytes[i] % charset.length];
+  }
+  return { username, password };
+}
+
+async function getCoowDailyPassWeb(): Promise<CoowDailyPass | null> {
+  try {
+    const supabase = getDirectClient();
+    const { data, error } = await supabase
+      .from('board_meta')
+      .select('value')
+      .eq('key', COOW_DAILY_META_KEY)
+      .maybeSingle();
+    if (!error && data?.value && typeof data.value === 'object') {
+      const val = data.value as any;
+      if (val.username && val.password && val.expiresAt) {
+        return {
+          id: COOW_DAILY_USER_ID,
+          username: String(val.username),
+          password: String(val.password),
+          createdAt: String(val.createdAt || new Date().toISOString()),
+          expiresAt: String(val.expiresAt),
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Could not fetch coow_daily_pass from board_meta:', err);
+  }
+  return null;
+}
+
+async function createOrRotateCoowDailyPassWeb(): Promise<CoowDailyPass> {
+  const supabase = getDirectClient();
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + COOW_DAILY_TTL_MS).toISOString();
+  const { username, password } = generateCoowCredentialsWeb();
+  const passwordHash = await hashPasswordWeb(password);
+
+  const pass: CoowDailyPass = {
+    id: COOW_DAILY_USER_ID,
+    username,
+    password,
+    createdAt,
+    expiresAt,
+  };
+
+  const fullRow = {
+    id: COOW_DAILY_USER_ID,
+    email: 'coow-daily@temporary.local',
+    title: 'COOW Daily',
+    full_name: 'COOW Daily',
+    username,
+    role: 'fleet_officer',
+    is_active: true,
+    permissions: COOW_DAILY_PERMISSIONS,
+    password_hash: passwordHash,
+    created_at: createdAt,
+  };
+  const { permissions: _p, password_hash: _ph, ...coreRow } = fullRow;
+
+  let upsertRes = await supabase.from('officers').upsert([fullRow], { onConflict: 'id' }).select();
+  if (upsertRes.error && /column|schema cache/i.test(upsertRes.error.message)) {
+    upsertRes = await supabase.from('officers').upsert([coreRow], { onConflict: 'id' }).select();
+  }
+  if (upsertRes.error) {
+    throw new Error(upsertRes.error.message);
+  }
+
+  await Promise.all([
+    saveOfficerPermissionsToMeta(COOW_DAILY_USER_ID, COOW_DAILY_PERMISSIONS),
+    saveOfficerCredentialToMeta(COOW_DAILY_USER_ID, passwordHash),
+    supabase.from('board_meta').upsert(
+      [{ key: COOW_DAILY_META_KEY, value: pass, updated_at: createdAt }],
+      { onConflict: 'key' }
+    ),
+  ]);
+
+  return pass;
+}
+
+function getAnnouncementCreatedMsWeb(row: any): number {
+  const rawCreated = row?.created_at || row?.createdAt;
+  if (rawCreated) {
+    const parsed = Date.parse(String(rawCreated));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const idMatch = typeof row?.id === 'string' ? row.id.match(/^ann-(\d{13})$/) : null;
+  if (idMatch) {
+    const ts = Number(idMatch[1]);
+    if (Number.isFinite(ts)) return ts;
+  }
+  const dateStr = typeof row?.date === 'string' ? row.date : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    const posted = String(row?.posted_at || row?.postedAt || '').replace(/[^0-9]/g, '');
+    const hh = posted.length >= 2 ? posted.slice(0, 2) : '00';
+    const mm = posted.length >= 4 ? posted.slice(2, 4) : '00';
+    const fallback = Date.parse(`${dateStr}T${hh}:${mm}:00`);
+    if (Number.isFinite(fallback)) return fallback;
+  }
+  return Date.now();
+}
+
+async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: string; status?: number }> {
   const supabase = getDirectClient();
   const path = endpoint.split('?')[0].replace(/^\/+/, '');
 
   try {
     switch (path) {
       case 'officers': {
-        const [{ data, error }, permMap, credMap] = await Promise.all([
+        const [{ data, error }, permMap, credMap, coowPass] = await Promise.all([
           supabase.from('officers').select('*').order('created_at', { ascending: false }),
           getOfficerPermissionsMap(),
           getOfficerCredentialsMap(),
+          getCoowDailyPassWeb(),
         ]);
         if (error) return { error: error.message };
         const enriched = (data || []).map((row: any) =>
-          sanitizeOfficerRow(row, permMap[row.id], Boolean(row.password_hash || credMap[row.id]))
+          sanitizeOfficerRow(
+            row,
+            permMap[row.id],
+            Boolean(row.password_hash || credMap[row.id]),
+            row.id === COOW_DAILY_USER_ID ? { expiresAt: coowPass?.expiresAt } : undefined
+          )
         );
         return { data: enriched as unknown as T };
+      }
+      case 'coow-daily': {
+        let pass = await getCoowDailyPassWeb();
+        if (!pass) {
+          pass = await createOrRotateCoowDailyPassWeb();
+        }
+        const isExpired = Date.now() >= Date.parse(pass.expiresAt);
+        return { data: { ...pass, isExpired } as unknown as T };
       }
       case 'memos': {
         const { data, error } = await supabase
@@ -365,7 +551,20 @@ async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: strin
           .select('*')
           .order('created_at', { ascending: false });
         if (error) return { error: error.message };
-        return { data: data as unknown as T };
+        const now = Date.now();
+        const active: any[] = [];
+        const expiredIds: string[] = [];
+        for (const row of data || []) {
+          if (now - getAnnouncementCreatedMsWeb(row) >= ANNOUNCEMENT_TTL_MS) {
+            if (row.id) expiredIds.push(row.id);
+          } else {
+            active.push(row);
+          }
+        }
+        if (expiredIds.length > 0) {
+          await supabase.from('announcements').delete().in('id', expiredIds);
+        }
+        return { data: active as unknown as T };
       }
       case 'duties': {
         const { data, error } = await supabase
@@ -396,7 +595,8 @@ async function directGet<T>(endpoint: string): Promise<{ data?: T; error?: strin
       case 'board-meta': {
         const { data, error } = await supabase.from('board_meta').select('*');
         if (error) return { error: error.message };
-        return { data: data as unknown as T };
+        const safeRows = (data || []).filter((row: any) => !SENSITIVE_META_KEYS.has(row.key));
+        return { data: safeRows as unknown as T };
       }
       default:
         return { error: `Unknown endpoint: ${path}` };
@@ -445,21 +645,67 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
             : saved) as T,
         };
       }
+      case 'coow-daily/generate': {
+        const pass = await createOrRotateCoowDailyPassWeb();
+        return { data: { ...pass, isExpired: false } as unknown as T };
+      }
+      case 'auth/logout': {
+        return { data: { success: true } as unknown as T };
+      }
       case 'auth/verify': {
         const identifier = String(body?.identifier || '').trim();
         const password = typeof body?.password === 'string' ? body.password.trim() : '';
         const clean = identifier.toLowerCase();
         if (!clean) return { error: 'Please enter your email or username.' };
 
-        const [{ data, error }, permMap, credMap] = await Promise.all([
+        const [{ data, error }, permMap, credMap, coowPass] = await Promise.all([
           supabase.from('officers').select('*'),
           getOfficerPermissionsMap(),
           getOfficerCredentialsMap(),
+          getCoowDailyPassWeb(),
         ]);
         if (error) return { error: error.message };
 
+        if (
+          coowPass &&
+          (clean === coowPass.username.trim().toLowerCase() || clean === 'coow_daily')
+        ) {
+          const expiresMs = Date.parse(coowPass.expiresAt);
+          if (!Number.isFinite(expiresMs) || Date.now() >= expiresMs) {
+            return {
+              error:
+                'COOW Daily temporary credentials have expired (24-hour limit). Ask an Administrator to generate new credentials in Accounts.',
+              status: 401,
+            } as any;
+          }
+          const coowHash = credMap[COOW_DAILY_USER_ID];
+          const passwordOk = coowHash
+            ? Boolean(password && (await verifyPasswordWeb(password, coowHash)))
+            : Boolean(password && password === coowPass.password);
+          if (!passwordOk) {
+            return { error: 'Incorrect COOW Daily temporary username or password.' };
+          }
+          return {
+            data: {
+              id: COOW_DAILY_USER_ID,
+              username: 'coow_daily_hidden',
+              email: 'coow-daily@temporary.local',
+              title: 'COOW Daily',
+              full_name: 'COOW Daily',
+              role: 'fleet_officer',
+              is_active: true,
+              created_at: coowPass.createdAt,
+              expires_at: coowPass.expiresAt,
+              is_temporary: true,
+              has_password: true,
+              permissions: COOW_DAILY_PERMISSIONS,
+            } as unknown as T,
+          };
+        }
+
         const found = (data || []).find(
           (row: any) =>
+            row.id !== COOW_DAILY_USER_ID &&
             row.is_active !== false &&
             (String(row.email || '').trim().toLowerCase() === clean ||
               String(row.username || '').trim().toLowerCase() === clean)
@@ -491,7 +737,7 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
           }
 
           return {
-            error: `Access Denied: The email "${identifier}" is not recognized in the system. An Administrator must add your account before you can log in.`,
+            error: `Access Denied: "${identifier}" is not recognized in the system or your temporary pass has expired.`,
           };
         }
 
@@ -505,7 +751,7 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
               error:
                 found.role === 'admin'
                   ? 'Incorrect administrator password.'
-                  : 'Incorrect email or password.',
+                  : 'Incorrect username/email or password.',
             };
           }
         } else if (found.role === 'admin') {
@@ -555,7 +801,10 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
         return { data: data?.[0] as T };
       }
       case 'announcements': {
-        const item = pickColumns(body || {}, ANNOUNCEMENT_COLUMNS);
+        const item = pickColumns(
+          { ...(body || {}), created_at: body?.created_at || new Date().toISOString() },
+          ANNOUNCEMENT_COLUMNS
+        );
         const { data, error } = await supabase.from('announcements').insert([item]).select();
         if (error) return { error: error.message };
         return { data: data?.[0] as T };
@@ -613,6 +862,9 @@ async function directPost<T>(endpoint: string, body: any): Promise<{ data?: T; e
       case 'board-meta': {
         const { key, value } = body || {};
         if (!key) return { error: 'key is required' };
+        if (SENSITIVE_META_KEYS.has(String(key))) {
+          return { error: 'Protected metadata key cannot be modified directly.' };
+        }
         const { data, error } = await supabase
           .from('board_meta')
           .upsert([{ key, value, updated_at: new Date().toISOString() }], { onConflict: 'key' })
@@ -782,7 +1034,10 @@ async function parseProxyResponse<R>(res: Response): Promise<{ fallback: boolean
     const json = await res.json().catch(() => null);
     if (json !== null) {
       if (!res.ok) {
-        return { fallback: false, payload: { error: json.error || `HTTP ${res.status}` } as R };
+        return {
+          fallback: false,
+          payload: { error: json.error || `HTTP ${res.status}`, status: res.status } as R,
+        };
       }
       return { fallback: false, payload: json as R };
     }
@@ -792,10 +1047,20 @@ async function parseProxyResponse<R>(res: Response): Promise<{ fallback: boolean
     useDirectSupabase = true;
     return { fallback: true };
   }
-  return { fallback: false, payload: { error: `HTTP ${res.status}` } as R };
+  return { fallback: false, payload: { error: `HTTP ${res.status}`, status: res.status } as R };
 }
 
-export async function apiGet<T>(endpoint: string): Promise<{ data?: T; error?: string }> {
+function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    'X-Requested-With': 'FleetSync',
+    ...(apiSessionToken ? { Authorization: `Bearer ${apiSessionToken}` } : {}),
+    ...(extra || {}),
+  };
+}
+
+export async function apiGet<T>(
+  endpoint: string
+): Promise<{ data?: T; error?: string; status?: number }> {
   if (useDirectSupabase) {
     return directGet<T>(endpoint);
   }
@@ -803,12 +1068,13 @@ export async function apiGet<T>(endpoint: string): Promise<{ data?: T; error?: s
     const separator = endpoint.includes('?') ? '&' : '?';
     const res = await fetch(`/api/${endpoint}${separator}_t=${Date.now()}`, {
       cache: 'no-store',
-      headers: {
+      credentials: 'same-origin',
+      headers: buildAuthHeaders({
         'Cache-Control': 'no-cache, no-store, must-revalidate',
         Pragma: 'no-cache',
-      },
+      }),
     });
-    const parsed = await parseProxyResponse<{ data?: T; error?: string }>(res);
+    const parsed = await parseProxyResponse<{ data?: T; error?: string; status?: number }>(res);
     if (parsed.fallback) {
       return directGet<T>(endpoint);
     }
@@ -818,17 +1084,26 @@ export async function apiGet<T>(endpoint: string): Promise<{ data?: T; error?: s
   }
 }
 
-export async function apiPost<T>(endpoint: string, body: any): Promise<{ data?: T; error?: string }> {
+export async function apiPost<T>(
+  endpoint: string,
+  body: any
+): Promise<{ data?: T; sessionToken?: string; error?: string; status?: number }> {
   if (useDirectSupabase) {
     return directPost<T>(endpoint, body);
   }
   try {
     const res = await fetch(`/api/${endpoint}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     });
-    const parsed = await parseProxyResponse<{ data?: T; error?: string }>(res);
+    const parsed = await parseProxyResponse<{
+      data?: T;
+      sessionToken?: string;
+      error?: string;
+      status?: number;
+    }>(res);
     if (parsed.fallback) {
       return directPost<T>(endpoint, body);
     }
@@ -838,17 +1113,21 @@ export async function apiPost<T>(endpoint: string, body: any): Promise<{ data?: 
   }
 }
 
-export async function apiPut<T>(endpoint: string, body: any): Promise<{ data?: T; error?: string }> {
+export async function apiPut<T>(
+  endpoint: string,
+  body: any
+): Promise<{ data?: T; error?: string; status?: number }> {
   if (useDirectSupabase) {
     return directPut<T>(endpoint, body);
   }
   try {
     const res = await fetch(`/api/${endpoint}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     });
-    const parsed = await parseProxyResponse<{ data?: T; error?: string }>(res);
+    const parsed = await parseProxyResponse<{ data?: T; error?: string; status?: number }>(res);
     if (parsed.fallback) {
       return directPut<T>(endpoint, body);
     }
@@ -858,13 +1137,21 @@ export async function apiPut<T>(endpoint: string, body: any): Promise<{ data?: T
   }
 }
 
-export async function apiDelete(endpoint: string): Promise<{ success?: boolean; error?: string }> {
+export async function apiDelete(
+  endpoint: string
+): Promise<{ success?: boolean; error?: string; status?: number }> {
   if (useDirectSupabase) {
     return directDelete(endpoint);
   }
   try {
-    const res = await fetch(`/api/${endpoint}`, { method: 'DELETE' });
-    const parsed = await parseProxyResponse<{ success?: boolean; error?: string }>(res);
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: buildAuthHeaders(),
+    });
+    const parsed = await parseProxyResponse<{ success?: boolean; error?: string; status?: number }>(
+      res
+    );
     if (parsed.fallback) {
       return directDelete(endpoint);
     }

@@ -3,12 +3,14 @@ import { useFleet } from '../../context/FleetContext';
 import { FleetEvent } from '../../types';
 import {
   formatMilitaryRange,
+  militaryTimeToMinutes,
   toISODateString,
 } from '../../utils/timeConflict';
+import { TimeWheelPicker } from '../ui/TimeWheelPicker';
 import {
   Calendar as CalendarIcon,
   Plus,
-  AlertTriangle,
+  Clock,
   AlertOctagon,
   MapPin,
   Trash2,
@@ -62,11 +64,10 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
   const [location, setLocation] = useState('');
   const [details, setDetails] = useState('');
 
-  // Conflict Dialog States
+  // Conflict Dialog States (Fleet Calendar conflicts only)
   const [calendarAlarmActive, setCalendarAlarmActive] = useState(false);
-  const [dailyWarningActive, setDailyWarningActive] = useState(false);
   const [detectedCalendarConflicts, setDetectedCalendarConflicts] = useState<FleetEvent[]>([]);
-  const [detectedDailyConflicts, setDetectedDailyConflicts] = useState<any[]>([]);
+  const [activeTimePicker, setActiveTimePicker] = useState<'start' | 'end' | null>(null);
 
   const handlePrevMonth = () => {
     if (viewMonth === 0) {
@@ -197,7 +198,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
     setLocation('');
     setDetails('');
     setCalendarAlarmActive(false);
-    setDailyWarningActive(false);
+    setActiveTimePicker(null);
     setIsFormOpen(true);
   };
 
@@ -210,8 +211,15 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
     setLocation(event.location);
     setDetails(event.details || '');
     setCalendarAlarmActive(false);
-    setDailyWarningActive(false);
+    setActiveTimePicker(null);
     setIsFormOpen(true);
+  };
+
+  const format24HDisplay = (milTime: string) => {
+    const mins = militaryTimeToMinutes(milTime || '0900H');
+    const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+    const mm = String(mins % 60).padStart(2, '0');
+    return `${hh}:${mm}`;
   };
 
   const liveConflictResult = useMemo(() => {
@@ -224,7 +232,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
     });
   }, [isFormOpen, editingEvent, eventDate, startTime, endTime, checkConflicts]);
 
-  const handleScheduleSubmit = async (e?: React.FormEvent, forceBypassAlarm = false) => {
+  const handleScheduleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!eventName.trim() || !eventDate || !startTime || !endTime) return;
 
@@ -235,18 +243,10 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
       endTime,
     });
 
-    // 1. Direct Calendar-to-Calendar conflict blocks double-booking ("already a schedule on that time")
+    // Reject if it conflicts with a schedule already in Fleet Calendar
     if (conflictResult.hasCalendarConflict) {
       setDetectedCalendarConflicts(conflictResult.calendarConflicts);
-      setDetectedDailyConflicts(conflictResult.dailyConflicts);
       setCalendarAlarmActive(true);
-      return;
-    }
-
-    // 2. Daily Activity overlap triggers WARNING only
-    if (conflictResult.hasDailyConflict && !dailyWarningActive && !forceBypassAlarm) {
-      setDetectedDailyConflicts(conflictResult.dailyConflicts);
-      setDailyWarningActive(true);
       return;
     }
 
@@ -272,7 +272,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
 
     setIsFormOpen(false);
     setCalendarAlarmActive(false);
-    setDailyWarningActive(false);
+    setActiveTimePicker(null);
     setEditingEvent(null);
   };
 
@@ -364,7 +364,6 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                 const isToday = cell.dateStr === todayStr;
                 const dayEvents = eventsByDate.get(cell.dateStr) || [];
                 const hasCalConflict = dayEvents.some((e) => e.hasCalendarConflict);
-                const hasDailyOverlap = dayEvents.some((e) => e.hasDailyActivityOverlap);
                 const hasAnyEvent = dayEvents.length > 0;
                 const isEventHighlighted = highlightEventDates && hasAnyEvent;
 
@@ -382,8 +381,6 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                           : isEventHighlighted
                           ? hasCalConflict
                             ? 'bg-red-500/18 border border-red-400/60 hover:bg-red-500/25'
-                            : hasDailyOverlap
-                            ? 'bg-amber-500/18 border border-amber-400/60 hover:bg-amber-500/25'
                             : 'bg-cyan-500/18 border border-cyan-400/60 hover:bg-cyan-500/25'
                           : 'bg-white/5 border border-white/10 hover:bg-white/10'
                       }`}
@@ -403,11 +400,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                         <div className="flex items-center justify-between gap-1 mt-1">
                           <span
                             className={`w-2 h-2 rounded-full ${
-                              hasCalConflict
-                                ? 'bg-red-400'
-                                : hasDailyOverlap
-                                ? 'bg-amber-400'
-                                : 'bg-cyan-300'
+                              hasCalConflict ? 'bg-red-400' : 'bg-cyan-300'
                             }`}
                           />
                           {isEventHighlighted && (
@@ -434,8 +427,6 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                   : isEventHighlighted
                   ? hasCalConflict
                     ? 'bg-red-500/22 border border-red-400/75 shadow-[0_0_16px_rgba(248,113,113,0.3)] hover:bg-red-500/30 text-white'
-                    : hasDailyOverlap
-                    ? 'bg-amber-500/22 border border-amber-400/75 shadow-[0_0_16px_rgba(251,191,36,0.3)] hover:bg-amber-500/30 text-white'
                     : 'bg-cyan-500/22 border border-cyan-400/75 shadow-[0_0_16px_rgba(34,211,238,0.28)] hover:bg-cyan-500/30 text-white'
                   : hasAnyEvent
                   ? 'bg-white/15 border border-blue-400/40 hover:bg-white/25 text-white'
@@ -475,19 +466,12 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                     {hasAnyEvent && (
                       <div className="flex items-center justify-between gap-1 mt-1">
                         <div className="flex items-center gap-1">
-                          {hasCalConflict && (
+                          {hasCalConflict ? (
                             <span
                               className="w-2 h-2 rounded-full bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.8)]"
-                              title="Calendar Collision"
+                              title="Schedule Conflict"
                             />
-                          )}
-                          {hasDailyOverlap && (
-                            <span
-                              className="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.8)]"
-                              title="Daily Activity Overlap"
-                            />
-                          )}
-                          {!hasCalConflict && !hasDailyOverlap && (
+                          ) : (
                             <span
                               className={`w-2 h-2 rounded-full ${
                                 isEventHighlighted
@@ -523,11 +507,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
             </div>
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-red-400 shadow-[0_0_6px_rgba(248,113,113,0.8)]" />
-              <span>Calendar-to-calendar conflict</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]" />
-              <span>Overlaps a daily activity</span>
+              <span>Calendar schedule conflict</span>
             </div>
           </div>
         </div>
@@ -572,8 +552,6 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                       className={`p-4 rounded-2xl border transition-all text-xs space-y-2 backdrop-blur-xl ${
                         ev.hasCalendarConflict
                           ? 'bg-red-500/20 border-red-400/40 text-white shadow-xs'
-                          : ev.hasDailyActivityOverlap
-                          ? 'bg-amber-500/20 border-amber-400/40 text-white shadow-xs'
                           : 'bg-white/10 border-white/20 text-white shadow-xs'
                       }`}
                     >
@@ -586,11 +564,6 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                             <AlertOctagon className="w-3 h-3 text-red-200" /> Conflict
                           </span>
                         )}
-                        {ev.hasDailyActivityOverlap && !ev.hasCalendarConflict && (
-                          <span className="text-[10px] text-amber-200 bg-amber-600/60 px-2.5 py-0.5 rounded-full font-bold flex items-center gap-1 border border-amber-400/50">
-                            <AlertTriangle className="w-3 h-3 text-amber-200" /> QD Overlap
-                          </span>
-                        )}
                       </div>
 
                       <div className="font-bold text-sm text-white">{ev.name}</div>
@@ -599,15 +572,10 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                         <p className="text-xs text-white/80 leading-relaxed">{ev.details}</p>
                       )}
 
-                      {/* Conflict explanation notices */}
+                      {/* Conflict explanation notice */}
                       {ev.hasCalendarConflict && ev.conflictingEventNames && (
                         <div className="text-[11px] text-white font-medium p-2.5 bg-red-950/70 rounded-xl border border-red-400/50">
                           <strong className="text-red-200">Conflict:</strong> {ev.conflictingEventNames.join(', ')}
-                        </div>
-                      )}
-                      {ev.hasDailyActivityOverlap && ev.overlappingActivityNames && !ev.hasCalendarConflict && (
-                        <div className="text-[11px] text-white font-medium p-2.5 bg-amber-950/70 rounded-xl border border-amber-400/50">
-                          <strong className="text-amber-200">Notice:</strong> Overlaps {ev.overlappingActivityNames.join(', ')}
                         </div>
                       )}
 
@@ -670,29 +638,22 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
               {editingEvent ? 'Edit Fleet Event' : 'Schedule Fleet Event'}
             </h2>
 
-            {/* Live Conflict Feedback */}
-            {liveConflictResult && (
+            {/* Live Conflict Feedback (Fleet Calendar conflicts only) */}
+            {liveConflictResult?.hasCalendarConflict && (
               <div className="space-y-2 mb-4 text-xs">
-                {liveConflictResult.hasCalendarConflict && (
-                  <div className="p-3 bg-red-500/20 border border-red-400/50 rounded-2xl text-red-100 space-y-1.5">
-                    <div className="font-bold text-red-200 flex items-center gap-1.5">
-                      <AlertOctagon className="w-4 h-4 text-red-300 shrink-0" />
-                      <span>There is already a schedule on that time.</span>
-                    </div>
-                    <div className="space-y-1 pl-5 text-[11px] font-mono text-red-100/90">
-                      {liveConflictResult.calendarConflicts.map((c) => (
-                        <div key={c.id}>
-                          • {c.name} ({formatMilitaryRange(c.startTime, c.endTime)} · {c.location})
-                        </div>
-                      ))}
-                    </div>
+                <div className="p-3 bg-red-500/20 border border-red-400/50 rounded-2xl text-red-100 space-y-1.5">
+                  <div className="font-bold text-red-200 flex items-center gap-1.5">
+                    <AlertOctagon className="w-4 h-4 text-red-300 shrink-0" />
+                    <span>There is already a schedule on that time.</span>
                   </div>
-                )}
-                {liveConflictResult.hasDailyConflict && !liveConflictResult.hasCalendarConflict && (
-                  <div className="p-3 bg-amber-500/20 border border-amber-400/40 rounded-2xl text-amber-200">
-                    <span className="font-bold">QD Routine Warning:</span> Overlaps with a daily Quarterdeck routine.
+                  <div className="space-y-1 pl-5 text-[11px] font-mono text-red-100/90">
+                    {liveConflictResult.calendarConflicts.map((c) => (
+                      <div key={c.id}>
+                        • {c.name} ({formatMilitaryRange(c.startTime, c.endTime)} · {c.location})
+                      </div>
+                    ))}
                   </div>
-                )}
+                </div>
               </div>
             )}
 
@@ -709,7 +670,7 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-white/80 font-medium mb-1">Date *</label>
                   <input
@@ -717,30 +678,30 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
                     required
                     value={eventDate}
                     onChange={(e) => setEventDate(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-white/12 border border-white/20 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-blue-400 transition-all"
+                    className="w-full min-h-[44px] px-2.5 py-2 bg-white/12 border border-white/20 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-blue-400 transition-all"
                   />
                 </div>
                 <div>
                   <label className="block text-white/80 font-medium mb-1">Start (24H) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value.toUpperCase())}
-                    placeholder="0830H"
-                    className="w-full px-2.5 py-2 bg-white/12 border border-white/20 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-blue-400 transition-all"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setActiveTimePicker('start')}
+                    className="w-full min-h-[44px] px-3 py-2 bg-white/12 hover:bg-white/20 border border-white/20 hover:border-blue-400/70 rounded-xl text-white font-mono tabular-nums text-xs flex items-center justify-between gap-1.5 transition-all cursor-pointer"
+                  >
+                    <span className="font-bold tracking-wide">{format24HDisplay(startTime)}</span>
+                    <Clock className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                  </button>
                 </div>
                 <div>
                   <label className="block text-white/80 font-medium mb-1">End (24H) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value.toUpperCase())}
-                    placeholder="1000H"
-                    className="w-full px-2.5 py-2 bg-white/12 border border-white/20 rounded-xl text-white font-mono text-xs focus:outline-none focus:border-blue-400 transition-all"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setActiveTimePicker('end')}
+                    className="w-full min-h-[44px] px-3 py-2 bg-white/12 hover:bg-white/20 border border-white/20 hover:border-blue-400/70 rounded-xl text-white font-mono tabular-nums text-xs flex items-center justify-between gap-1.5 transition-all cursor-pointer"
+                  >
+                    <span className="font-bold tracking-wide">{format24HDisplay(endTime)}</span>
+                    <Clock className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+                  </button>
                 </div>
               </div>
 
@@ -829,45 +790,21 @@ export const FleetCalendarView: React.FC<{ onOpenLogin: () => void }> = ({ onOpe
         </div>
       )}
 
-      {/* DAILY ACTIVITY WARNING DIALOG */}
-      {dailyWarningActive && !calendarAlarmActive && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="w-full max-w-md bg-slate-900/90 backdrop-blur-3xl border border-amber-500/40 rounded-3xl p-6 text-white space-y-4 shadow-[0_25px_60px_rgba(0,0,0,0.6)]">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-300 border border-amber-400/30 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-amber-300" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">Daily Activity Warning</h3>
-                <p className="text-xs text-amber-300 font-medium">Overlaps with Quarterdeck Routine</p>
-              </div>
-            </div>
-            <p className="text-xs text-white/80 leading-relaxed">
-              WARNING: This event overlaps with a Daily Activity scheduled from{' '}
-              <strong className="text-white font-mono">
-                {detectedDailyConflicts.map((d) => formatMilitaryRange(d.startTime, d.endTime)).join(', ')}
-              </strong>
-              . Continue scheduling?
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setDailyWarningActive(false)}
-                className="px-4 py-2 text-xs text-white/70 hover:text-white bg-white/10 hover:bg-white/20 rounded-full font-medium transition-colors cursor-pointer"
-              >
-                CANCEL
-              </button>
-              <button
-                type="button"
-                onClick={() => handleScheduleSubmit(undefined, true)}
-                className="px-5 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-500 rounded-full shadow-[0_4px_16px_rgba(245,158,11,0.45)] border border-amber-400/40 transition-all cursor-pointer"
-              >
-                YES
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 24H WHEEL TIME PICKER MODAL */}
+      <TimeWheelPicker
+        isOpen={activeTimePicker !== null}
+        title={activeTimePicker === 'end' ? 'End Time (24H)' : 'Start Time (24H)'}
+        value={activeTimePicker === 'end' ? endTime : startTime}
+        onConfirm={(milTime) => {
+          if (activeTimePicker === 'start') {
+            setStartTime(milTime);
+          } else if (activeTimePicker === 'end') {
+            setEndTime(milTime);
+          }
+          setActiveTimePicker(null);
+        }}
+        onCancel={() => setActiveTimePicker(null)}
+      />
     </div>
   );
 };
